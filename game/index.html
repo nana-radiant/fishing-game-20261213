@@ -1,0 +1,3040 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lantern Tide</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #020b11;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: min(100vw, calc(100vh * 1.6));
+    height: min(100vh, calc(100vw * 0.625));
+    box-shadow: 0 22px 70px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(230, 186, 69, 0.25);
+    border-radius: 4px;
+    background: #04111a;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="800"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const W = 1280;
+  const H = 800;
+  const WATER_Y = 416;
+  const DOCK_RIGHT = 278;
+  const DOCK_Y = 374;
+  const LANTERN_X = 248;
+  const LANTERN_Y = 276;
+  const GOAL_COINS = 600;
+  const TOTAL_CASTS = 18;
+
+  const ZONES = [
+    { id: 'shallows', label: 'Shallows', minX: 295, maxX: 580, seabedY: 685 },
+    { id: 'deep',     label: 'Deep',     minX: 580, maxX: 910, seabedY: 735 },
+    { id: 'abyss',    label: 'Abyss',    minX: 910, maxX: 1240, seabedY: 778 },
+  ];
+
+  // ------------------------------------------------------------------ URL & Seeded PRNG
+  const params = new URLSearchParams(window.location.search);
+  const shotParam = params.get('shot');
+  const seedParam = params.get('seed');
+  const initialSeed = seedParam !== null && Number.isFinite(Number(seedParam))
+    ? (Number(seedParam) >>> 0) || 1
+    : ((Date.now() ^ 0x9e3779b9) >>> 0);
+
+  function createRng(seed) {
+    let a = seed >>> 0;
+    return function rand() {
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  let rng = createRng(initialSeed);
+  const randRange = (lo, hi) => lo + (hi - lo) * rng();
+
+  // ------------------------------------------------------------------ Species Catalog (10 species)
+  // Palette strictly deep teal-navy, teal-green, silver-ivory, warm gold, crimson-danger (no purple, no orange).
+  const SPECIES = [
+    {
+      id: 'minnow',
+      name: 'Silver Minnow',
+      rarity: 1,
+      zones: ['shallows'],
+      minLen: 12, maxLen: 22,
+      minWt: 0.2, maxWt: 0.6,
+      baseVal: 12,
+      strength: 0.35,
+      stamina: 30,
+      surgeFreq: 4.5,
+      bodyCol: '#88bdb8',
+      bellyCol: '#dceee9',
+      finCol: '#4d8784',
+      accentCol: '#f2f7f2',
+      shape: 'slender',
+      marking: 'stripe',
+      desc: 'Quick silver schooling minnow drawn to shallow lantern light.'
+    },
+    {
+      id: 'carp',
+      name: 'Jade Carp',
+      rarity: 1,
+      zones: ['shallows'],
+      minLen: 28, maxLen: 48,
+      minWt: 1.2, maxWt: 3.4,
+      baseVal: 21,
+      strength: 0.48,
+      stamina: 40,
+      surgeFreq: 4.0,
+      bodyCol: '#2e7d6c',
+      bellyCol: '#b7dccb',
+      finCol: '#1f594d',
+      accentCol: '#59b399',
+      shape: 'plump',
+      marking: 'scales',
+      desc: 'Broad jade bottom-feeder that patrols the dock pilings.'
+    },
+    {
+      id: 'bass',
+      name: 'Moss Bass',
+      rarity: 2,
+      zones: ['shallows', 'deep'],
+      minLen: 32, maxLen: 55,
+      minWt: 1.5, maxWt: 4.5,
+      baseVal: 35,
+      strength: 0.65,
+      stamina: 50,
+      surgeFreq: 3.4,
+      bodyCol: '#245e58',
+      bellyCol: '#9bc7b8',
+      finCol: '#163f3c',
+      accentCol: '#112e2c',
+      shape: 'bass',
+      marking: 'bars',
+      desc: 'Ambush hunter hiding among submerged weeds and stone ledges.'
+    },
+    {
+      id: 'trout',
+      name: 'Pearl Trout',
+      rarity: 2,
+      zones: ['shallows', 'deep'],
+      minLen: 35, maxLen: 62,
+      minWt: 1.8, maxWt: 4.8,
+      baseVal: 46,
+      strength: 0.74,
+      stamina: 56,
+      surgeFreq: 3.1,
+      bodyCol: '#519d9c',
+      bellyCol: '#e4f2ee',
+      finCol: '#2f6d6e',
+      accentCol: '#f6df8c',
+      shape: 'streamlined',
+      marking: 'spots',
+      desc: 'Nimble silver-teal trout speckled with pale moonlit pearls.'
+    },
+    {
+      id: 'pike',
+      name: 'Teal Pike',
+      rarity: 3,
+      zones: ['deep'],
+      minLen: 60, maxLen: 105,
+      minWt: 3.5, maxWt: 8.5,
+      baseVal: 78,
+      strength: 0.96,
+      stamina: 72,
+      surgeFreq: 2.7,
+      bodyCol: '#1d6973',
+      bellyCol: '#b2d8d5',
+      finCol: '#134850',
+      accentCol: '#8cd9cf',
+      shape: 'torpedo',
+      marking: 'chevron',
+      desc: 'Razor-fast predator of the mid-channel with explosive runs.'
+    },
+    {
+      id: 'koi',
+      name: 'Lantern Koi',
+      rarity: 4,
+      zones: ['shallows', 'deep'],
+      minLen: 45, maxLen: 78,
+      minWt: 2.8, maxWt: 6.5,
+      baseVal: 122,
+      strength: 1.05,
+      stamina: 82,
+      surgeFreq: 2.6,
+      bodyCol: '#e6ba45',
+      bellyCol: '#fff3c4',
+      finCol: '#f5d76e',
+      accentCol: '#17464f',
+      shape: 'koi',
+      marking: 'koipatch',
+      desc: 'Radiant gold-and-ivory river spirit drawn to lantern reflections.'
+    },
+    {
+      id: 'sturgeon',
+      name: 'Gilded Sturgeon',
+      rarity: 4,
+      zones: ['deep', 'abyss'],
+      minLen: 95, maxLen: 155,
+      minWt: 8.0, maxWt: 22.0,
+      baseVal: 146,
+      strength: 1.18,
+      stamina: 95,
+      surgeFreq: 2.5,
+      bodyCol: '#18444e',
+      bellyCol: '#a2c7c2',
+      finCol: '#0f2d35',
+      accentCol: '#e2b646',
+      shape: 'sturgeon',
+      marking: 'scutes',
+      desc: 'Ancient armored giant plated with gleaming gold scutes.'
+    },
+    {
+      id: 'catfish',
+      name: 'Abyss Catfish',
+      rarity: 4,
+      zones: ['abyss'],
+      minLen: 85, maxLen: 140,
+      minWt: 9.0, maxWt: 26.0,
+      baseVal: 158,
+      strength: 1.24,
+      stamina: 98,
+      surgeFreq: 2.4,
+      bodyCol: '#0f303c',
+      bellyCol: '#69999c',
+      finCol: '#092029',
+      accentCol: '#d9b148',
+      shape: 'catfish',
+      marking: 'whiskers',
+      desc: 'Heavy trench dweller whose gold-tipped barbels sense ripples.'
+    },
+    {
+      id: 'eel',
+      name: 'Starlight Eel',
+      rarity: 4,
+      zones: ['abyss'],
+      minLen: 110, maxLen: 185,
+      minWt: 4.0, maxWt: 11.0,
+      baseVal: 175,
+      strength: 1.28,
+      stamina: 92,
+      surgeFreq: 2.1,
+      bodyCol: '#113a4a',
+      bellyCol: '#5ba2a6',
+      finCol: '#246675',
+      accentCol: '#ffefa8',
+      shape: 'eel',
+      marking: 'constellation',
+      desc: 'Sinuous abyssal ribbon dotted with glowing starlight nodes.'
+    },
+    {
+      id: 'leviathan',
+      name: 'Golden Leviathan',
+      rarity: 5,
+      zones: ['abyss'],
+      minLen: 210, maxLen: 320,
+      minWt: 38.0, maxWt: 78.0,
+      baseVal: 460,
+      strength: 1.52,
+      stamina: 122,
+      surgeFreq: 1.9,
+      requiresLure: 3,
+      bodyCol: '#d4a331',
+      bellyCol: '#fff0ad',
+      finCol: '#18545c',
+      accentCol: '#ffe680',
+      shape: 'leviathan',
+      marking: 'royal',
+      desc: 'Mythic sovereign of the midnight trench. Appears only for a Tier 3 Lure.'
+    }
+  ];
+
+  // ------------------------------------------------------------------ Gear Shop Definitions
+  const GEAR = {
+    rod: {
+      key: 'rod',
+      label: 'Rod',
+      shortcut: '1',
+      maxTier: 3,
+      tiers: [
+        { name: 'Willow Rod',      price: 0,   effect: 'Reaches Shallows & Deep' },
+        { name: 'Jade Carbon Rod', price: 65,  effect: 'Unlocks Abyss · +28% reel speed' },
+        { name: 'Gilded Master',   price: 165, effect: 'Max reach · +60% reel speed' }
+      ]
+    },
+    line: {
+      key: 'line',
+      label: 'Line',
+      shortcut: '2',
+      maxTier: 3,
+      tiers: [
+        { name: 'Twisted Silk',    price: 0,   effect: 'Standard line tension limit' },
+        { name: 'Braided Sea-Line',price: 55,  effect: '+30% tension headroom' },
+        { name: 'Goldweave Core',  price: 145, effect: '+65% headroom · calmer surges' }
+      ]
+    },
+    lure: {
+      key: 'lure',
+      label: 'Lure',
+      shortcut: '3',
+      maxTier: 3,
+      tiers: [
+        { name: 'Cork Bobber',     price: 0,   effect: 'Standard catch odds' },
+        { name: 'Shining Spoon',   price: 70,  effect: 'Higher 3★–4★ rare fish odds' },
+        { name: 'Moonstone Jig',   price: 220, effect: 'Best odds · Unlocks Leviathan' }
+      ]
+    },
+    lantern: {
+      key: 'lantern',
+      label: 'Lantern',
+      shortcut: '4',
+      maxTier: 2,
+      tiers: [
+        { name: 'Brass Wick',      price: 0,   effect: 'Standard bite pace & window' },
+        { name: 'Beacon Mantle',   price: 90,  effect: '30% faster bites · +25% hook time' }
+      ]
+    }
+  };
+  const GEAR_ORDER = ['rod', 'line', 'lure', 'lantern'];
+
+  // ------------------------------------------------------------------ WebAudio Synthesizer
+  class AudioEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.noiseBuf = null;
+      this.ambienceGain = null;
+      this.lastReelClick = 0;
+      this.lastCreak = 0;
+    }
+
+    ensure() {
+      if (this.muted) return null;
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        try {
+          this.ctx = new AC();
+          this._buildNoiseBuffer();
+          this._startAmbience();
+        } catch {
+          return null;
+        }
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    }
+
+    setMuted(m) {
+      this.muted = m;
+      if (this.ambienceGain && this.ctx) {
+        this.ambienceGain.gain.setTargetAtTime(m ? 0 : 0.028, this.ctx.currentTime, 0.08);
+      }
+    }
+
+    _buildNoiseBuffer() {
+      const sr = this.ctx.sampleRate;
+      const len = sr * 2;
+      const buf = this.ctx.createBuffer(1, len, sr);
+      const data = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const white = Math.random() * 2 - 1;
+        last = (last + 0.04 * white) / 1.04;
+        data[i] = last * 2.2;
+      }
+      this.noiseBuf = buf;
+    }
+
+    _startAmbience() {
+      if (!this.ctx || !this.noiseBuf) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      src.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 300;
+
+      const lfo = this.ctx.createOscillator();
+      lfo.frequency.value = 0.16;
+      const lfoGain = this.ctx.createGain();
+      lfoGain.gain.value = 95;
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+
+      const gain = this.ctx.createGain();
+      gain.gain.value = this.muted ? 0 : 0.028;
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start();
+      lfo.start();
+      this.ambienceGain = gain;
+    }
+
+    _tone(freq, endFreq, dur, type = 'sine', vol = 0.12, delay = 0) {
+      const ctx = this.ensure();
+      if (!ctx || this.muted) return;
+      const t = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      if (endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t + dur);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+
+    castWhoosh() {
+      const ctx = this.ensure();
+      if (!ctx || this.muted || !this.noiseBuf) return;
+      const t = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 1.6;
+      f.frequency.setValueAtTime(1400, t);
+      f.frequency.exponentialRampToValueAtTime(340, t + 0.22);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+      src.connect(f); f.connect(g); g.connect(ctx.destination);
+      src.start(t); src.stop(t + 0.25);
+    }
+
+    splash() {
+      const ctx = this.ensure();
+      if (!ctx || this.muted || !this.noiseBuf) return;
+      const t = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = 0.9;
+      f.frequency.setValueAtTime(950, t);
+      f.frequency.exponentialRampToValueAtTime(280, t + 0.25);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.27);
+      src.connect(f); f.connect(g); g.connect(ctx.destination);
+      src.start(t); src.stop(t + 0.28);
+      this._tone(130, 58, 0.14, 'sine', 0.12);
+    }
+
+    nibbleBlip() {
+      this._tone(510, 650, 0.07, 'triangle', 0.07);
+    }
+
+    biteDing() {
+      this._tone(880, 880, 0.28, 'sine', 0.14, 0);
+      this._tone(1320, 1315, 0.24, 'triangle', 0.09, 0.02);
+    }
+
+    reelClick(now) {
+      if (now - this.lastReelClick < 0.095) return;
+      this.lastReelClick = now;
+      this._tone(1750, 1100, 0.022, 'triangle', 0.035);
+    }
+
+    tensionCreak(now) {
+      if (now - this.lastCreak < 0.26) return;
+      this.lastCreak = now;
+      this._tone(145, 192, 0.16, 'sawtooth', 0.035);
+    }
+
+    catchJingle() {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((n, idx) => this._tone(n, n, 0.24, 'triangle', 0.1, idx * 0.075));
+    }
+
+    coinChime() {
+      this._tone(1318.5, 1318.5, 0.14, 'sine', 0.09, 0);
+      this._tone(1760, 1760, 0.22, 'sine', 0.09, 0.06);
+    }
+
+    shopPurchase() {
+      this._tone(587.33, 587.33, 0.12, 'triangle', 0.1, 0);
+      this._tone(880, 880, 0.2, 'triangle', 0.11, 0.07);
+    }
+
+    lineSnap() {
+      this._tone(460, 85, 0.24, 'sawtooth', 0.14);
+      const ctx = this.ensure();
+      if (ctx && !this.muted && this.noiseBuf) {
+        const t = ctx.currentTime;
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const f = ctx.createBiquadFilter();
+        f.type = 'highpass';
+        f.frequency.value = 1200;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.24, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+        src.connect(f); f.connect(g); g.connect(ctx.destination);
+        src.start(t); src.stop(t + 0.15);
+      }
+    }
+  }
+  const audio = new AudioEngine();
+
+  // ------------------------------------------------------------------ Canvas & Scaling
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let dpr = 1;
+
+  function resizeCanvas() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+
+  function toLogicalCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / rect.width) * W,
+      y: ((clientY - rect.top) / rect.height) * H,
+    };
+  }
+
+  // ------------------------------------------------------------------ Ambient Scene Data
+  const sceneRng = createRng(4099);
+  const stars = Array.from({ length: 85 }, () => ({
+    x: sceneRng() * W,
+    y: 28 + sceneRng() * 270,
+    r: 0.7 + sceneRng() * 1.6,
+    phase: sceneRng() * Math.PI * 2,
+    speed: 0.8 + sceneRng() * 2.2,
+    bright: sceneRng() > 0.84,
+  }));
+
+  function buildRidge(yBase, amp, step, seedOffset) {
+    const r = createRng(seedOffset);
+    const pts = [];
+    for (let x = -20; x <= W + 40; x += step) {
+      const hill = Math.sin(x * 0.0045 + seedOffset) * amp * 0.55
+                 + Math.cos(x * 0.011 + seedOffset * 2) * amp * 0.35;
+      pts.push({ x, y: yBase - Math.abs(hill) - r() * (amp * 0.25) });
+    }
+    return pts;
+  }
+  const ridgeFar = buildRidge(392, 92, 48, 101);
+  const ridgeMid = buildRidge(404, 62, 36, 207);
+  const pines = Array.from({ length: 44 }, (_, i) => ({
+    x: (i / 43) * (W + 40) - 20 + (sceneRng() - 0.5) * 18,
+    h: 22 + sceneRng() * 44,
+    w: 9 + sceneRng() * 9,
+    layer: sceneRng() > 0.45 ? 1 : 0,
+  }));
+
+  const kelp = Array.from({ length: 24 }, (_, i) => ({
+    x: 295 + i * 40 + (sceneRng() - 0.5) * 20,
+    h: 45 + sceneRng() * 88,
+    phase: sceneRng() * Math.PI * 2,
+    thick: 3 + sceneRng() * 3,
+    col: sceneRng() > 0.5 ? '#164d4e' : '#1d5e59',
+  }));
+
+  const rocks = Array.from({ length: 14 }, (_, i) => ({
+    x: 280 + i * 74 + (sceneRng() - 0.5) * 32,
+    rx: 18 + sceneRng() * 28,
+    ry: 10 + sceneRng() * 14,
+    col: sceneRng() > 0.5 ? '#0b242f' : '#10313d',
+  }));
+
+  const fireflies = Array.from({ length: 16 }, () => ({
+    bx: 60 + sceneRng() * 270,
+    by: 220 + sceneRng() * 160,
+    r: 1.5 + sceneRng() * 1.8,
+    phase: sceneRng() * Math.PI * 2,
+    spd: 0.7 + sceneRng() * 1.1,
+  }));
+
+  const bubbles = Array.from({ length: 18 }, () => ({
+    x: 310 + sceneRng() * 930,
+    y: WATER_Y + 40 + sceneRng() * 310,
+    r: 1.4 + sceneRng() * 2.8,
+    spd: 14 + sceneRng() * 22,
+    phase: sceneRng() * Math.PI * 2,
+  }));
+
+  // ------------------------------------------------------------------ Game State
+  let gameState = null;
+  let pointer = { x: 640, y: WATER_Y, down: false };
+  let spaceDown = false;
+  let uiButtons = [];
+  let hoveredBtnId = null;
+  let isShotMode = false;
+
+  function seabedYAt(x) {
+    const t = Math.max(0, Math.min(1, (x - 280) / (W - 280)));
+    return 685 + t * 92;
+  }
+
+  function zoneAtX(x) {
+    for (const z of ZONES) {
+      if (x <= z.maxX) return z;
+    }
+    return ZONES[2];
+  }
+
+  function maxReachForRod(tier) {
+    if (tier >= 3) return 1235;
+    if (tier === 2) return 1215;
+    return 905;
+  }
+
+  function createAmbientSwimmers() {
+    const list = [];
+    for (let i = 0; i < 13; i++) {
+      const sp = SPECIES[Math.floor(sceneRng() * SPECIES.length)];
+      const zone = ZONES[i % 3];
+      const x = zone.minX + 35 + sceneRng() * (zone.maxX - zone.minX - 70);
+      const floorY = seabedYAt(x);
+      const y = WATER_Y + 52 + sceneRng() * Math.max(60, floorY - WATER_Y - 95);
+      list.push({
+        species: sp,
+        x,
+        y,
+        baseY: y,
+        dir: sceneRng() > 0.5 ? 1 : -1,
+        speed: 18 + sceneRng() * 26,
+        scale: 0.42 + (sp.rarity * 0.08) + sceneRng() * 0.12,
+        phase: sceneRng() * Math.PI * 2,
+        minX: zone.minX + 20,
+        maxX: zone.maxX - 20,
+      });
+    }
+    return list;
+  }
+
+  function freshGameState() {
+    rng = createRng(initialSeed);
+    return {
+      mode: 'title', // title | aim | charging | casting | waiting | bite | reeling | catch | log | shop | pause | end
+      returnMode: 'aim',
+      time: 0,
+      coins: 0,
+      coinsEarned: 0,
+      castsLeft: TOTAL_CASTS,
+      castsUsed: 0,
+      hookedCount: 0,
+      caughtCount: 0,
+      escapedCount: 0,
+      gear: { rod: 1, line: 1, lure: 1, lantern: 1 },
+      log: {}, // id -> { count, bestWeight, bestLength, totalCoins }
+      bestCatch: null,
+      aimX: 520,
+      charge: 0,
+      chargeDir: 1,
+      bobber: { x: 520, y: WATER_Y, startX: 240, startY: 300, targetX: 520, t: 0, dur: 0.45, dip: 0 },
+      waitTimer: 0,
+      nibbleCount: 0,
+      nibblesLeft: 0,
+      nextNibbleAt: 0,
+      biteTimer: 0,
+      biteWindow: 0.92,
+      activeFish: null,
+      fight: {
+        dist: 70,
+        maxDist: 70,
+        stamina: 50,
+        maxStamina: 50,
+        tension: 0.18,
+        snapTimer: 0,
+        surgeTimer: 2.2,
+        telegraphTimer: 0,
+        surgeActiveTimer: 0,
+      },
+      lastCatch: null,
+      rodBend: 0.06,
+      statusMsg: '',
+      statusTimer: 0,
+      floatingCue: null, // { text, x, y, life, maxLife, col }
+      particles: [],
+      ripples: [],
+      swimmers: createAmbientSwimmers(),
+      paused: false,
+      muted: audio.muted,
+    };
+  }
+
+  gameState = freshGameState();
+
+  // ------------------------------------------------------------------ Helpers: Catch & Value Math
+  function pickSpeciesForZone(zoneId, lureTier) {
+    const candidates = SPECIES.filter((s) => {
+      if (!s.zones.includes(zoneId)) return false;
+      if (s.requiresLure && lureTier < s.requiresLure) return false;
+      return true;
+    });
+    const weights = candidates.map((s) => {
+      if (s.rarity === 1) return lureTier === 1 ? 38 : lureTier === 2 ? 24 : 16;
+      if (s.rarity === 2) return lureTier === 1 ? 26 : lureTier === 2 ? 28 : 22;
+      if (s.rarity === 3) return lureTier === 1 ? 11 : lureTier === 2 ? 22 : 24;
+      if (s.rarity === 4) return lureTier === 1 ? 4 : lureTier === 2 ? 12 : 18;
+      return lureTier >= 3 ? 11 : 0; // 5-star legendary
+    });
+    const total = weights.reduce((a, b) => a + b, 0);
+    let roll = rng() * total;
+    for (let i = 0; i < candidates.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return candidates[i];
+    }
+    return candidates[0];
+  }
+
+  function rollFishSpecimen(species) {
+    const ratio = 0.12 + rng() * 0.88;
+    const len = Math.round(species.minLen + (species.maxLen - species.minLen) * ratio);
+    const weight = Number((species.minWt + (species.maxWt - species.minWt) * ratio).toFixed(1));
+    const value = Math.round(species.baseVal * (0.78 + 0.44 * ratio));
+    return { species, len, weight, value, ratio };
+  }
+
+  function recordCatch(specimen) {
+    const s = gameState;
+    const id = specimen.species.id;
+    const prev = s.log[id];
+    const isNew = !prev;
+    if (!prev) {
+      s.log[id] = {
+        count: 1,
+        bestWeight: specimen.weight,
+        bestLength: specimen.len,
+        totalCoins: specimen.value,
+      };
+    } else {
+      prev.count += 1;
+      prev.bestWeight = Math.max(prev.bestWeight, specimen.weight);
+      prev.bestLength = Math.max(prev.bestLength, specimen.len);
+      prev.totalCoins += specimen.value;
+    }
+    s.coins += specimen.value;
+    s.coinsEarned += specimen.value;
+    s.caughtCount += 1;
+    if (!s.bestCatch || specimen.value > s.bestCatch.value) {
+      s.bestCatch = { ...specimen };
+    }
+    return isNew;
+  }
+
+  function speciesDiscoveredCount(s = gameState) {
+    return Object.keys(s.log).length;
+  }
+
+  function computeGrade(s = gameState) {
+    const sp = speciesDiscoveredCount(s);
+    const ce = s.coinsEarned;
+    const score = ce + sp * 45;
+    if (ce >= GOAL_COINS && sp >= 7) return 'S';
+    if (ce >= GOAL_COINS || score >= 760) return 'A';
+    if (ce >= 420 || score >= 540) return 'B';
+    if (ce >= 240) return 'C';
+    return 'D';
+  }
+
+  // ------------------------------------------------------------------ Particle & Cue Spawners
+  function spawnSplash(x, y, count = 14, power = 1) {
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * (0.15 + rng() * 0.7);
+      const spd = (75 + rng() * 165) * power;
+      gameState.particles.push({
+        kind: 'drop',
+        x: x + (rng() - 0.5) * 14,
+        y: y - 2,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 2 + rng() * 2.5,
+        life: 0.45 + rng() * 0.35,
+        maxLife: 0.75,
+        col: rng() > 0.35 ? '#a8e8dd' : '#f2f7f2',
+      });
+    }
+    gameState.ripples.push({ x, y, r: 6, maxR: 46 * power, life: 0.85, maxLife: 0.85, col: '#9ee6dc' });
+  }
+
+  function spawnSparkles(x, y, count = 16, gold = true) {
+    for (let i = 0; i < count; i++) {
+      const ang = rng() * Math.PI * 2;
+      const spd = 40 + rng() * 140;
+      gameState.particles.push({
+        kind: 'spark',
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        r: 2 + rng() * 3,
+        life: 0.6 + rng() * 0.5,
+        maxLife: 1.1,
+        col: gold ? (rng() > 0.3 ? '#f6d365' : '#fff2b8') : '#9ee6dc',
+      });
+    }
+  }
+
+  function spawnCoinBurst(x, y, count = 12) {
+    for (let i = 0; i < count; i++) {
+      const ang = -Math.PI * 0.5 + (rng() - 0.5) * 2.2;
+      const spd = 90 + rng() * 170;
+      gameState.particles.push({
+        kind: 'coin',
+        x: x + (rng() - 0.5) * 40,
+        y: y + (rng() - 0.5) * 20,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 50,
+        r: 5 + rng() * 3,
+        life: 0.85 + rng() * 0.45,
+        maxLife: 1.3,
+        col: '#f5d56b',
+      });
+    }
+  }
+
+  function setFloatingCue(text, x, y, col = '#f6d365', dur = 0.9) {
+    gameState.floatingCue = { text, x, y, life: dur, maxLife: dur, col };
+  }
+
+  function setStatus(msg, dur = 2.6) {
+    gameState.statusMsg = msg;
+    gameState.statusTimer = dur;
+  }
+
+  // ------------------------------------------------------------------ Fish Drawing Engine
+  // Draws a detailed procedural fish centered at (0,0), facing RIGHT by default (flip with scale(-1, 1)).
+  function drawFish(c, species, opts = {}) {
+    const scale = opts.scale ?? 1;
+    const wag = opts.wag ?? 0;
+    const silhouette = !!opts.silhouette;
+    const alpha = opts.alpha ?? 1;
+    const thrash = opts.thrash ?? 0;
+
+    c.save();
+    c.globalAlpha = alpha;
+    c.scale(scale, scale);
+    if (thrash) c.rotate(Math.sin(thrash) * 0.14);
+
+    const bodyCol = silhouette ? '#0b2530' : species.bodyCol;
+    const bellyCol = silhouette ? '#0b2530' : species.bellyCol;
+    const finCol = silhouette ? '#081d26' : species.finCol;
+    const accentCol = silhouette ? '#123847' : species.accentCol;
+
+    // Shape parameters by species type
+    let len = 46;
+    let ht = 16;
+    if (species.shape === 'slender') { len = 36; ht = 9; }
+    else if (species.shape === 'plump') { len = 44; ht = 20; }
+    else if (species.shape === 'bass') { len = 48; ht = 18; }
+    else if (species.shape === 'streamlined') { len = 50; ht = 14; }
+    else if (species.shape === 'torpedo') { len = 62; ht = 13; }
+    else if (species.shape === 'koi') { len = 52; ht = 19; }
+    else if (species.shape === 'sturgeon') { len = 68; ht = 15; }
+    else if (species.shape === 'catfish') { len = 58; ht = 19; }
+    else if (species.shape === 'eel') { len = 74; ht = 9; }
+    else if (species.shape === 'leviathan') { len = 82; ht = 23; }
+
+    const tailShift = Math.sin(wag) * 4.5;
+
+    // Aura for Leviathan
+    if (!silhouette && species.id === 'leviathan') {
+      const grad = c.createRadialGradient(0, 0, 10, 0, 0, len * 1.15);
+      grad.addColorStop(0, 'rgba(246, 211, 101, 0.34)');
+      grad.addColorStop(1, 'rgba(246, 211, 101, 0)');
+      c.fillStyle = grad;
+      c.beginPath();
+      c.arc(0, 0, len * 1.15, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // Tail fin
+    c.fillStyle = finCol;
+    c.beginPath();
+    if (species.shape === 'koi' || species.shape === 'leviathan') {
+      c.moveTo(-len * 0.72, 0);
+      c.quadraticCurveTo(-len * 1.05, -ht * 1.05 + tailShift, -len * 1.24, -ht * 0.85 + tailShift);
+      c.quadraticCurveTo(-len * 0.96, tailShift * 0.4, -len * 1.24, ht * 0.85 + tailShift);
+      c.quadraticCurveTo(-len * 1.05, ht * 1.05 + tailShift, -len * 0.72, 0);
+    } else if (species.shape === 'eel') {
+      c.moveTo(-len * 0.8, 0);
+      c.quadraticCurveTo(-len * 1.12, -ht * 0.9 + tailShift, -len * 1.25, tailShift);
+      c.quadraticCurveTo(-len * 1.12, ht * 0.9 + tailShift, -len * 0.8, 0);
+    } else {
+      c.moveTo(-len * 0.72, 0);
+      c.lineTo(-len * 1.08, -ht * 0.78 + tailShift);
+      c.lineTo(-len * 0.94, tailShift * 0.4);
+      c.lineTo(-len * 1.08, ht * 0.78 + tailShift);
+    }
+    c.closePath();
+    c.fill();
+
+    // Dorsal fin
+    c.fillStyle = finCol;
+    c.beginPath();
+    if (species.shape === 'eel') {
+      c.moveTo(-len * 0.65, -ht * 0.65);
+      c.quadraticCurveTo(0, -ht * 1.45, len * 0.35, -ht * 0.75);
+      c.lineTo(-len * 0.65, -ht * 0.4);
+    } else if (species.shape === 'leviathan') {
+      c.moveTo(-len * 0.45, -ht * 0.65);
+      c.lineTo(-len * 0.25, -ht * 1.45);
+      c.lineTo(-len * 0.05, -ht * 0.95);
+      c.lineTo(len * 0.14, -ht * 1.5);
+      c.lineTo(len * 0.32, -ht * 0.72);
+    } else {
+      c.moveTo(-len * 0.32, -ht * 0.65);
+      c.quadraticCurveTo(-len * 0.05, -ht * 1.45, len * 0.24, -ht * 0.72);
+    }
+    c.closePath();
+    c.fill();
+
+    // Ventral / Pectoral fin
+    c.beginPath();
+    c.moveTo(-len * 0.15, ht * 0.62);
+    c.quadraticCurveTo(-len * 0.3, ht * 1.18, -len * 0.42, ht * 0.75);
+    c.closePath();
+    c.fill();
+
+    // Main body
+    if (species.shape === 'eel') {
+      const wave = Math.sin(wag) * 3.5;
+      c.fillStyle = bodyCol;
+      c.beginPath();
+      c.moveTo(len * 0.85, 0);
+      c.bezierCurveTo(len * 0.3, -ht * 1.2 + wave, -len * 0.3, -ht * 0.9 - wave, -len * 0.86, 0);
+      c.bezierCurveTo(-len * 0.3, ht * 0.9 - wave, len * 0.3, ht * 1.2 + wave, len * 0.85, 0);
+      c.closePath();
+      c.fill();
+    } else {
+      const grad = c.createLinearGradient(0, -ht, 0, ht);
+      grad.addColorStop(0, bodyCol);
+      grad.addColorStop(0.58, bodyCol);
+      grad.addColorStop(1, bellyCol);
+      c.fillStyle = grad;
+      c.beginPath();
+      const noseX = species.shape === 'torpedo' || species.shape === 'sturgeon' ? len * 0.92 : len * 0.78;
+      c.moveTo(noseX, 0);
+      c.bezierCurveTo(len * 0.55, -ht * 1.05, -len * 0.25, -ht * 1.05, -len * 0.76, -ht * 0.2);
+      c.lineTo(-len * 0.76, ht * 0.2);
+      c.bezierCurveTo(-len * 0.25, ht * 1.05, len * 0.55, ht * 1.05, noseX, 0);
+      c.closePath();
+      c.fill();
+    }
+
+    // Species Markings
+    if (!silhouette) {
+      c.save();
+      if (species.marking === 'stripe') {
+        c.strokeStyle = accentCol;
+        c.lineWidth = 2.2;
+        c.beginPath();
+        c.moveTo(-len * 0.55, 0);
+        c.lineTo(len * 0.48, 0);
+        c.stroke();
+      } else if (species.marking === 'scales') {
+        c.strokeStyle = accentCol;
+        c.lineWidth = 1.1;
+        for (let sx = -len * 0.35; sx <= len * 0.3; sx += 9) {
+          c.beginPath();
+          c.arc(sx, -2, 5, -0.7, 0.7);
+          c.stroke();
+        }
+      } else if (species.marking === 'bars') {
+        c.fillStyle = accentCol;
+        c.globalAlpha *= 0.45;
+        for (let bx = -len * 0.42; bx <= len * 0.28; bx += 11) {
+          c.fillRect(bx, -ht * 0.65, 4, ht * 0.95);
+        }
+      } else if (species.marking === 'spots') {
+        c.fillStyle = accentCol;
+        [[-14, -4], [-4, 2], [6, -5], [15, 1], [-22, 1]].forEach(([px, py]) => {
+          c.beginPath(); c.arc(px, py, 2.2, 0, Math.PI * 2); c.fill();
+        });
+      } else if (species.marking === 'chevron') {
+        c.strokeStyle = accentCol;
+        c.lineWidth = 2;
+        for (let cx = -len * 0.4; cx <= len * 0.3; cx += 12) {
+          c.beginPath();
+          c.moveTo(cx - 4, -ht * 0.45);
+          c.lineTo(cx + 3, 0);
+          c.lineTo(cx - 4, ht * 0.45);
+          c.stroke();
+        }
+      } else if (species.marking === 'koipatch') {
+        c.fillStyle = '#fff5cf';
+        c.beginPath(); c.ellipse(-6, -2, 13, 8, -0.2, 0, Math.PI * 2); c.fill();
+        c.fillStyle = accentCol;
+        c.beginPath(); c.ellipse(12, -4, 7, 5, 0.3, 0, Math.PI * 2); c.fill();
+      } else if (species.marking === 'scutes') {
+        c.fillStyle = accentCol;
+        for (let sx = -len * 0.45; sx <= len * 0.35; sx += 11) {
+          c.beginPath();
+          c.moveTo(sx, -ht * 0.6);
+          c.lineTo(sx + 5, -ht * 0.42);
+          c.lineTo(sx, -ht * 0.24);
+          c.lineTo(sx - 5, -ht * 0.42);
+          c.closePath();
+          c.fill();
+        }
+      } else if (species.marking === 'whiskers') {
+        c.strokeStyle = accentCol;
+        c.lineWidth = 1.8;
+        c.beginPath();
+        c.moveTo(len * 0.68, 3);
+        c.quadraticCurveTo(len * 0.98, 12, len * 1.06, 17);
+        c.moveTo(len * 0.62, 5);
+        c.quadraticCurveTo(len * 0.82, 14, len * 0.85, 21);
+        c.stroke();
+      } else if (species.marking === 'constellation') {
+        c.fillStyle = accentCol;
+        for (let sx = -len * 0.55; sx <= len * 0.5; sx += 13) {
+          c.beginPath(); c.arc(sx, Math.sin(sx * 0.1) * 2, 2.2, 0, Math.PI * 2); c.fill();
+        }
+      } else if (species.marking === 'royal') {
+        c.strokeStyle = '#fff3b8';
+        c.lineWidth = 1.8;
+        for (let rx = -len * 0.42; rx <= len * 0.35; rx += 12) {
+          c.beginPath(); c.arc(rx, 0, 7.5, -0.9, 0.9); c.stroke();
+        }
+      }
+      c.restore();
+
+      // Pectoral side fin
+      c.fillStyle = finCol;
+      c.beginPath();
+      c.ellipse(len * 0.14, ht * 0.32, len * 0.13, ht * 0.28, -0.35, 0, Math.PI * 2);
+      c.fill();
+
+      // Gill curve
+      c.strokeStyle = 'rgba(4, 17, 26, 0.45)';
+      c.lineWidth = 1.5;
+      c.beginPath();
+      c.arc(len * 0.38, 0, ht * 0.58, 2.2, 4.0);
+      c.stroke();
+
+      // Eye
+      const eyeX = len * 0.54;
+      const eyeY = -ht * 0.22;
+      c.fillStyle = species.id === 'leviathan' ? '#fff4b8' : '#f2f7f2';
+      c.beginPath(); c.arc(eyeX, eyeY, Math.max(2.6, ht * 0.19), 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#04111a';
+      c.beginPath(); c.arc(eyeX + 0.8, eyeY, Math.max(1.3, ht * 0.1), 0, Math.PI * 2); c.fill();
+    } else {
+      c.strokeStyle = 'rgba(140, 217, 207, 0.28)';
+      c.lineWidth = 1.2;
+      c.beginPath();
+      c.arc(len * 0.52, -ht * 0.2, 2.5, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    c.restore();
+  }
+
+  // ------------------------------------------------------------------ Scene Renderer
+  function getRodGeometry() {
+    const s = gameState;
+    const handX = 194;
+    const handY = 330;
+    const baseLen = 115 + s.gear.rod * 10;
+    const pullBack = s.mode === 'charging' ? s.charge * 0.65 : 0;
+    const castWhip = s.mode === 'casting' ? Math.max(0, 1 - s.bobber.t * 3) * 0.35 : 0;
+    const bend = s.rodBend;
+    const angle = -0.68 - pullBack + castWhip + bend * 0.18;
+    const tipX = handX + Math.cos(angle) * baseLen;
+    const tipY = handY + Math.sin(angle) * baseLen + bend * 44;
+    const ctrlX = handX + Math.cos(angle) * baseLen * 0.56;
+    const ctrlY = handY + Math.sin(angle) * baseLen * 0.56 - 8 + bend * 10;
+    return { handX, handY, tipX, tipY, ctrlX, ctrlY };
+  }
+
+  function drawSkyAndMountains(t) {
+    // Deep teal-navy night sky
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, WATER_Y);
+    skyGrad.addColorStop(0, '#030d15');
+    skyGrad.addColorStop(0.55, '#08202e');
+    skyGrad.addColorStop(1, '#123947');
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, WATER_Y);
+
+    // Stars
+    for (const st of stars) {
+      const tw = 0.45 + 0.55 * Math.sin(t * st.speed + st.phase);
+      ctx.fillStyle = `rgba(232, 244, 238, ${0.25 + tw * 0.65})`;
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+      ctx.fill();
+      if (st.bright && tw > 0.7) {
+        ctx.strokeStyle = `rgba(246, 211, 101, ${(tw - 0.7) * 1.4})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(st.x - 4, st.y); ctx.lineTo(st.x + 4, st.y);
+        ctx.moveTo(st.x, st.y - 4); ctx.lineTo(st.x, st.y + 4);
+        ctx.stroke();
+      }
+    }
+
+    // Glowing Gold Moon
+    const mx = 960, my = 148, mr = 54;
+    const halo = ctx.createRadialGradient(mx, my, mr * 0.6, mx, my, mr * 3.8);
+    halo.addColorStop(0, 'rgba(246, 211, 101, 0.28)');
+    halo.addColorStop(0.45, 'rgba(230, 186, 69, 0.10)');
+    halo.addColorStop(1, 'rgba(18, 57, 71, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(mx, my, mr * 3.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    const moonGrad = ctx.createRadialGradient(mx - 12, my - 12, 8, mx, my, mr);
+    moonGrad.addColorStop(0, '#fff5cc');
+    moonGrad.addColorStop(0.7, '#f2cc63');
+    moonGrad.addColorStop(1, '#d6a43a');
+    ctx.fillStyle = moonGrad;
+    ctx.beginPath();
+    ctx.arc(mx, my, mr, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle moon craters
+    ctx.fillStyle = 'rgba(176, 128, 34, 0.16)';
+    [[-16, 10, 11], [15, -14, 8], [8, 22, 13], [-22, -16, 6]].forEach(([cx, cy, cr]) => {
+      ctx.beginPath(); ctx.arc(mx + cx, my + cy, cr, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // Distant Mountains (2 layers)
+    const drawRidge = (pts, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.moveTo(-20, WATER_Y);
+      for (const p of pts) ctx.lineTo(p.x, p.y);
+      ctx.lineTo(W + 40, WATER_Y);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawRidge(ridgeFar, '#08202c');
+    drawRidge(ridgeMid, '#0c2c38');
+
+    // Pine tree silhouettes along treeline
+    for (const p of pines) {
+      ctx.fillStyle = p.layer ? '#103542' : '#0a2632';
+      const baseY = WATER_Y - 6;
+      for (let tier = 0; tier < 3; tier++) {
+        const ty = baseY - p.h * (0.25 + tier * 0.24);
+        const tw = p.w * (1 - tier * 0.25);
+        ctx.beginPath();
+        ctx.moveTo(p.x, ty - p.h * 0.34);
+        ctx.lineTo(p.x - tw, ty);
+        ctx.lineTo(p.x + tw, ty);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillRect(p.x - 1.5, baseY - p.h * 0.25, 3, p.h * 0.26);
+    }
+
+    // Horizon mist bands
+    for (let i = 0; i < 4; i++) {
+      const shift = Math.sin(t * 0.18 + i * 1.7) * 55;
+      const mg = ctx.createLinearGradient(0, WATER_Y - 46, 0, WATER_Y + 4);
+      mg.addColorStop(0, 'rgba(140, 217, 207, 0)');
+      mg.addColorStop(0.6, `rgba(140, 217, 207, ${0.06 + (i % 2) * 0.03})`);
+      mg.addColorStop(1, 'rgba(140, 217, 207, 0)');
+      ctx.fillStyle = mg;
+      ctx.beginPath();
+      ctx.ellipse(260 + i * 290 + shift, WATER_Y - 12, 230, 24, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawWaterAndUnderwater(t) {
+    const s = gameState;
+
+    // Semi-transparent water body gradient
+    const wGrad = ctx.createLinearGradient(0, WATER_Y, 0, H);
+    wGrad.addColorStop(0, 'rgba(16, 58, 72, 0.92)');
+    wGrad.addColorStop(0.28, 'rgba(10, 40, 52, 0.95)');
+    wGrad.addColorStop(1, 'rgba(3, 14, 21, 0.99)');
+    ctx.fillStyle = wGrad;
+    ctx.fillRect(0, WATER_Y, W, H - WATER_Y);
+
+    // Moon reflection column
+    for (let i = 0; i < 24; i++) {
+      const ry = WATER_Y + 6 + i * 11;
+      const spread = 12 + i * 1.9;
+      const ox = Math.sin(t * 2.1 + i * 0.7) * (4 + i * 0.35);
+      const alpha = Math.max(0.03, 0.34 - i * 0.013);
+      ctx.fillStyle = `rgba(246, 211, 101, ${alpha})`;
+      ctx.fillRect(960 - spread + ox, ry, spread * 2, 3);
+    }
+
+    // Lantern reflection in water
+    const lanternBoost = s.gear.lantern >= 2 ? 1.35 : 1.0;
+    for (let i = 0; i < 12; i++) {
+      const ry = WATER_Y + 5 + i * 9;
+      const ox = Math.sin(t * 2.6 + i) * 6;
+      const rw = (22 + i * 2.5) * lanternBoost;
+      ctx.fillStyle = `rgba(246, 211, 101, ${Math.max(0.02, (0.24 - i * 0.018) * lanternBoost)})`;
+      ctx.fillRect(LANTERN_X - rw * 0.5 + ox, ry, rw, 2.5);
+    }
+
+    // Abyss subtle bioluminescent specks
+    for (let i = 0; i < 14; i++) {
+      const bx = 920 + ((i * 73) % 330);
+      const by = WATER_Y + 120 + ((i * 59) % 210);
+      const pulse = 0.2 + 0.35 * Math.sin(t * 1.4 + i);
+      ctx.fillStyle = `rgba(110, 224, 208, ${pulse})`;
+      ctx.beginPath(); ctx.arc(bx, by, 1.8, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Swaying weed strands
+    for (const k of kelp) {
+      const baseY = seabedYAt(k.x) + 10;
+      const sway = Math.sin(t * 1.3 + k.phase) * 16;
+      ctx.strokeStyle = k.col;
+      ctx.lineWidth = k.thick;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(k.x, baseY);
+      ctx.quadraticCurveTo(k.x + sway * 0.5, baseY - k.h * 0.5, k.x + sway, baseY - k.h);
+      ctx.stroke();
+    }
+
+    // Seabed contour & rocks
+    ctx.fillStyle = '#04121b';
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    ctx.lineTo(0, 670);
+    for (let x = 0; x <= W; x += 64) {
+      ctx.lineTo(x, seabedYAt(x) + Math.sin(x * 0.025) * 8);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fill();
+
+    for (const r of rocks) {
+      ctx.fillStyle = r.col;
+      ctx.beginPath();
+      ctx.ellipse(r.x, seabedYAt(r.x) + 6, r.rx, r.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Rising bubbles
+    for (const b of bubbles) {
+      const bx = b.x + Math.sin(t * 2 + b.phase) * 4;
+      ctx.strokeStyle = 'rgba(168, 232, 221, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(bx, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Ambient swimming fish (with curious gathering when waiting!)
+    for (const sw of s.swimmers) {
+      ctx.save();
+      ctx.translate(sw.x, sw.y);
+      ctx.scale(sw.dir, 1);
+      drawFish(ctx, sw.species, {
+        scale: sw.scale,
+        wag: t * 5 + sw.phase,
+        alpha: 0.52,
+      });
+      ctx.restore();
+    }
+
+    // Zone labels & faint dividers
+    ctx.save();
+    for (let i = 0; i < ZONES.length; i++) {
+      const z = ZONES[i];
+      const cx = (z.minX + z.maxX) * 0.5;
+      if (i > 0) {
+        const divGrad = ctx.createLinearGradient(0, WATER_Y, 0, WATER_Y + 210);
+        divGrad.addColorStop(0, 'rgba(140, 217, 207, 0.22)');
+        divGrad.addColorStop(1, 'rgba(140, 217, 207, 0)');
+        ctx.strokeStyle = divGrad;
+        ctx.setLineDash([4, 6]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(z.minX, WATER_Y + 4);
+        ctx.lineTo(z.minX, WATER_Y + 210);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const locked = z.id === 'abyss' && s.gear.rod < 2;
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = locked ? 'rgba(230, 186, 69, 0.52)' : 'rgba(182, 230, 222, 0.42)';
+      ctx.fillText(locked ? 'ABYSS · ROD TIER 2+' : z.label.toUpperCase(), cx, WATER_Y + 22);
+    }
+    ctx.restore();
+
+    // Horizontal water surface ripples & sheen
+    ctx.strokeStyle = 'rgba(140, 217, 207, 0.35)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, WATER_Y);
+    for (let x = 0; x <= W; x += 24) {
+      ctx.lineTo(x, WATER_Y + Math.sin(x * 0.045 + t * 2.1) * 1.8);
+    }
+    ctx.stroke();
+
+    for (let i = 0; i < 16; i++) {
+      const rx = ((i * 97 + t * 18) % (W - 260)) + 260;
+      const ry = WATER_Y + 14 + (i % 5) * 18;
+      ctx.strokeStyle = 'rgba(168, 232, 221, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx + 28 + (i % 3) * 14, ry);
+      ctx.stroke();
+    }
+
+    // Expanding surface ripples
+    for (const rp of s.ripples) {
+      const p = 1 - rp.life / rp.maxLife;
+      const r = rp.r + (rp.maxR - rp.r) * p;
+      ctx.strokeStyle = rp.col;
+      ctx.globalAlpha = Math.max(0, (1 - p) * 0.65);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, r, r * 0.24, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawDockAndAngler(t) {
+    const s = gameState;
+
+    // Dock posts extending into water
+    const postXs = [36, 138, 250];
+    for (const px of postXs) {
+      ctx.fillStyle = '#241a13';
+      ctx.fillRect(px - 8, DOCK_Y + 8, 16, 200);
+      ctx.fillStyle = '#18110c';
+      ctx.fillRect(px + 2, DOCK_Y + 8, 6, 200);
+      // Waterline algae & subtle ripple at post
+      ctx.fillStyle = 'rgba(20, 66, 60, 0.55)';
+      ctx.fillRect(px - 8, WATER_Y - 3, 16, 14);
+      ctx.strokeStyle = 'rgba(168, 232, 221, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(px, WATER_Y + 1, 14, 3.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Dock beam & planks
+    ctx.fillStyle = '#1f1610';
+    ctx.fillRect(0, DOCK_Y + 10, DOCK_RIGHT - 6, 12);
+    ctx.fillStyle = '#3c2d21';
+    ctx.fillRect(0, DOCK_Y, DOCK_RIGHT, 12);
+    ctx.fillStyle = '#4e3b2b';
+    ctx.fillRect(0, DOCK_Y, DOCK_RIGHT, 3);
+    for (let px = 12; px < DOCK_RIGHT; px += 28) {
+      ctx.fillStyle = '#261b13';
+      ctx.fillRect(px, DOCK_Y, 2, 12);
+      ctx.fillStyle = '#6a5540';
+      ctx.fillRect(px + 6, DOCK_Y + 4, 2, 2);
+    }
+
+    // Tackle box & bucket props
+    ctx.fillStyle = '#1b4b52';
+    ctx.fillRect(62, DOCK_Y - 19, 34, 19);
+    ctx.fillStyle = '#286c75';
+    ctx.fillRect(60, DOCK_Y - 22, 38, 5);
+    ctx.fillStyle = '#e6ba45';
+    ctx.fillRect(76, DOCK_Y - 18, 6, 4);
+
+    // Bucket
+    ctx.fillStyle = '#2d4e55';
+    ctx.beginPath();
+    ctx.moveTo(106, DOCK_Y - 24);
+    ctx.lineTo(130, DOCK_Y - 24);
+    ctx.lineTo(126, DOCK_Y);
+    ctx.lineTo(110, DOCK_Y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#84aba8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(118, DOCK_Y - 22, 11, Math.PI, 0);
+    ctx.stroke();
+    if (s.caughtCount > 0) {
+      // Peek of a fish tail in the bucket
+      ctx.fillStyle = '#66c7bc';
+      ctx.beginPath();
+      ctx.moveTo(120, DOCK_Y - 24);
+      ctx.lineTo(128, DOCK_Y - 33);
+      ctx.lineTo(122, DOCK_Y - 31);
+      ctx.lineTo(121, DOCK_Y - 36);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Lantern post & hanging gold lantern
+    const postX = 224;
+    ctx.fillStyle = '#2d2118';
+    ctx.fillRect(postX - 4, 250, 8, DOCK_Y - 250);
+    ctx.strokeStyle = '#383834';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(postX, 256);
+    ctx.quadraticCurveTo(postX + 18, 246, LANTERN_X, 256);
+    ctx.lineTo(LANTERN_X, LANTERN_Y - 10);
+    ctx.stroke();
+
+    const sway = Math.sin(t * 1.8) * 2.2;
+    const lx = LANTERN_X + sway;
+    const ly = LANTERN_Y;
+    const glowR = s.gear.lantern >= 2 ? 210 : 155;
+    const lGlow = ctx.createRadialGradient(lx, ly, 6, lx, ly, glowR);
+    lGlow.addColorStop(0, 'rgba(255, 240, 175, 0.55)');
+    lGlow.addColorStop(0.28, 'rgba(246, 211, 101, 0.22)');
+    lGlow.addColorStop(1, 'rgba(246, 211, 101, 0)');
+    ctx.fillStyle = lGlow;
+    ctx.beginPath(); ctx.arc(lx, ly, glowR, 0, Math.PI * 2); ctx.fill();
+
+    // Lantern housing
+    ctx.fillStyle = '#1b2629';
+    ctx.fillRect(lx - 8, ly - 11, 16, 4);
+    ctx.fillRect(lx - 7, ly + 9, 14, 4);
+    ctx.fillStyle = '#fff0b3';
+    ctx.fillRect(lx - 6, ly - 7, 12, 16);
+    ctx.strokeStyle = '#c9982c';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(lx - 6, ly - 7, 12, 16);
+
+    // Fireflies near dock & lantern
+    for (const f of fireflies) {
+      const fx = f.bx + Math.sin(t * f.spd + f.phase) * 14;
+      const fy = f.by + Math.cos(t * f.spd * 1.2 + f.phase) * 10;
+      const a = 0.25 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3 + f.phase));
+      ctx.fillStyle = `rgba(246, 211, 101, ${a})`;
+      ctx.beginPath(); ctx.arc(fx, fy, f.r, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Angler figure (hat, teal coat, gold scarf)
+    const ax = 176;
+    const ay = DOCK_Y;
+    const lean = s.mode === 'charging' ? -s.charge * 6 : s.mode === 'reeling' ? -4 : 0;
+
+    // Legs & boots
+    ctx.fillStyle = '#142229';
+    ctx.fillRect(ax - 7, ay - 30, 6, 30);
+    ctx.fillRect(ax + 2, ay - 30, 6, 30);
+    ctx.fillStyle = '#241a13';
+    ctx.fillRect(ax - 8, ay - 6, 9, 6);
+    ctx.fillRect(ax + 2, ay - 6, 9, 6);
+
+    // Teal coat torso
+    ctx.fillStyle = '#1e5c63';
+    ctx.beginPath();
+    ctx.moveTo(ax - 12 + lean, ay - 26);
+    ctx.lineTo(ax - 9 + lean, ay - 62);
+    ctx.lineTo(ax + 10 + lean, ay - 62);
+    ctx.lineTo(ax + 12 + lean, ay - 26);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#2a777f';
+    ctx.fillRect(ax - 3 + lean, ay - 60, 7, 30);
+
+    // Gold scarf fluttering
+    const scarfWave = Math.sin(t * 3.1) * 4;
+    ctx.fillStyle = '#e6ba45';
+    ctx.fillRect(ax - 9 + lean, ay - 64, 19, 6);
+    ctx.beginPath();
+    ctx.moveTo(ax - 8 + lean, ay - 60);
+    ctx.quadraticCurveTo(ax - 22 + lean, ay - 56 + scarfWave, ax - 30 + lean, ay - 48 + scarfWave);
+    ctx.lineTo(ax - 24 + lean, ay - 43 + scarfWave);
+    ctx.quadraticCurveTo(ax - 16 + lean, ay - 52 + scarfWave, ax - 4 + lean, ay - 56);
+    ctx.closePath();
+    ctx.fill();
+
+    // Head & wide-brim hat
+    ctx.fillStyle = '#d6b497';
+    ctx.beginPath(); ctx.arc(ax + 1 + lean, ay - 72, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#143b42';
+    ctx.beginPath();
+    ctx.ellipse(ax + 1 + lean, ay - 78, 16, 4, -0.06, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(ax - 7 + lean, ay - 88, 16, 10);
+    ctx.fillStyle = '#e6ba45';
+    ctx.fillRect(ax - 7 + lean, ay - 81, 16, 2.5);
+
+    // Arm holding rod
+    ctx.strokeStyle = '#1e5c63';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ax + 4 + lean, ay - 54);
+    ctx.lineTo(194, 330);
+    ctx.stroke();
+
+    // Fishing Rod
+    const rod = getRodGeometry();
+    const rodColors = ['#7c5c3e', '#2f827c', '#e2b542'];
+    ctx.strokeStyle = rodColors[s.gear.rod - 1] || '#7c5c3e';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.moveTo(rod.handX, rod.handY);
+    ctx.quadraticCurveTo(rod.ctrlX, rod.ctrlY, rod.tipX, rod.tipY);
+    ctx.stroke();
+
+    // Gold reel spool
+    ctx.fillStyle = '#e6ba45';
+    ctx.beginPath(); ctx.arc(rod.handX + 8, rod.handY - 3, 4.5, 0, Math.PI * 2); ctx.fill();
+
+    return rod;
+  }
+
+  function drawLineAndBobberOrFish(rod, t) {
+    const s = gameState;
+
+    // Aim target ring when aiming / charging
+    if (s.mode === 'aim' || s.mode === 'charging') {
+      const maxReach = maxReachForRod(s.gear.rod);
+      const clampedX = Math.min(s.aimX, maxReach);
+      const overLocked = pointer.x > 910 && s.gear.rod < 2;
+      const pulse = 1 + 0.14 * Math.sin(t * 5);
+
+      ctx.save();
+      ctx.strokeStyle = s.mode === 'charging' ? '#f6d365' : 'rgba(246, 211, 101, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(clampedX, WATER_Y + 1, 20 * pulse, 6 * pulse, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(246, 211, 101, 0.2)';
+      ctx.fill();
+
+      const z = zoneAtX(clampedX);
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f6d365';
+      ctx.fillText(z.label, clampedX, WATER_Y - 14);
+
+      if (overLocked) {
+        const lx = Math.min(W - 85, Math.max(940, pointer.x));
+        ctx.strokeStyle = 'rgba(212, 67, 72, 0.65)';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.ellipse(lx, WATER_Y + 1, 18, 5.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#eb6367';
+        ctx.fillText('Abyss Locked · Need Rod Tier 2+', lx, WATER_Y - 14);
+      }
+      ctx.restore();
+
+      // Line hangs subtly down to ready bobber near rod tip
+      const readyX = rod.tipX + 3;
+      const readyY = rod.tipY + 18;
+      ctx.strokeStyle = 'rgba(218, 240, 234, 0.65)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(rod.tipX, rod.tipY);
+      ctx.lineTo(readyX, readyY);
+      ctx.stroke();
+      drawBobberSprite(readyX, readyY, 0);
+      return;
+    }
+
+    // Reeling hooked fish
+    if (s.mode === 'reeling' && s.activeFish) {
+      const f = s.fight;
+      const prog = Math.max(0, Math.min(1, f.dist / Math.max(1, f.maxDist)));
+      const fx = 305 + prog * (s.bobber.targetX - 305);
+      const surging = f.surgeActiveTimer > 0;
+      const fy = WATER_Y + (surging ? -6 + Math.sin(t * 28) * 7 : 6 + Math.sin(t * 9) * 3);
+
+      // Taut fishing line
+      const jitter = f.tension > 0.72 ? (Math.sin(t * 48) * 1.8) : 0;
+      ctx.strokeStyle = f.tension > 0.78 ? '#eb6367' : f.tension > 0.45 ? '#f6d365' : '#cfe3dc';
+      ctx.lineWidth = f.tension > 0.75 ? 2.1 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(rod.tipX, rod.tipY);
+      ctx.lineTo(fx + jitter, fy - 4);
+      ctx.stroke();
+
+      // Draw hooked fish facing right (pulling away!) or thrashing
+      ctx.save();
+      ctx.translate(fx, fy);
+      drawFish(ctx, s.activeFish.species, {
+        scale: 0.78 + s.activeFish.species.rarity * 0.1,
+        wag: t * (surging ? 18 : 10),
+        thrash: surging ? t * 22 : t * 4,
+      });
+      ctx.restore();
+
+      // Bobber sliding slightly up the line
+      const bx = rod.tipX + (fx - rod.tipX) * 0.84;
+      const by = rod.tipY + (fy - rod.tipY) * 0.84;
+      drawBobberSprite(bx, by, 0);
+      return;
+    }
+
+    // Casting / Waiting / Bite / Catch / Shop / Log / End with bobber out
+    if (['casting', 'waiting', 'bite'].includes(s.mode)) {
+      const bx = s.bobber.x;
+      const by = s.bobber.y + s.bobber.dip;
+      const sag = s.mode === 'waiting' ? 22 : 6;
+      ctx.strokeStyle = 'rgba(218, 240, 234, 0.72)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(rod.tipX, rod.tipY);
+      ctx.quadraticCurveTo((rod.tipX + bx) * 0.5, Math.max(rod.tipY, by) + sag, bx, by - 5);
+      ctx.stroke();
+      drawBobberSprite(bx, by, s.bobber.dip);
+    }
+  }
+
+  function drawBobberSprite(x, y, dip) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#e6ba45';
+    ctx.beginPath(); ctx.arc(0, -3, 5.5, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#f2f7f2';
+    ctx.beginPath(); ctx.arc(0, -3, 5.5, 0, Math.PI); ctx.fill();
+    ctx.fillStyle = dip > 8 ? '#f6d365' : '#d44348';
+    ctx.fillRect(-1.2, -12, 2.4, 7);
+    ctx.restore();
+  }
+
+  function drawParticlesAndCues() {
+    const s = gameState;
+    for (const p of s.particles) {
+      const a = Math.max(0, Math.min(1, p.life / p.maxLife));
+      ctx.save();
+      ctx.globalAlpha = a;
+      if (p.kind === 'coin') {
+        ctx.fillStyle = '#f5d56b';
+        ctx.strokeStyle = '#9c7119';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      } else {
+        ctx.fillStyle = p.col;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (s.floatingCue) {
+      const c = s.floatingCue;
+      const a = Math.min(1, (c.life / c.maxLife) * 2);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.font = '700 28px Georgia, "Times New Roman", serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#04111a';
+      ctx.fillText(c.text, c.x + 2, c.y + 2);
+      ctx.fillStyle = c.col;
+      ctx.fillText(c.text, c.x, c.y);
+      ctx.restore();
+    }
+  }
+
+  // ------------------------------------------------------------------ UI Drawing Primitives
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  function drawCard(x, y, w, h, radius = 14) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 22, 32, 0.92)';
+    roundRect(x, y, w, h, radius);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.72)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Inner hairline accent
+    ctx.strokeStyle = 'rgba(140, 217, 207, 0.16)';
+    ctx.lineWidth = 1;
+    roundRect(x + 6, y + 6, w - 12, h - 12, Math.max(4, radius - 4));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function addButton(id, x, y, w, h, label, onClick, opts = {}) {
+    const hover = hoveredBtnId === id && !opts.disabled;
+    uiButtons.push({ id, x, y, w, h, onClick, disabled: !!opts.disabled });
+
+    ctx.save();
+    roundRect(x, y, w, h, opts.radius ?? 8);
+    if (opts.disabled) {
+      ctx.fillStyle = 'rgba(18, 45, 56, 0.65)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(132, 171, 168, 0.25)';
+    } else if (opts.primary) {
+      ctx.fillStyle = hover ? '#f6d365' : '#e2b542';
+      ctx.fill();
+      ctx.strokeStyle = '#fff2b8';
+    } else {
+      ctx.fillStyle = hover ? 'rgba(30, 86, 98, 0.95)' : 'rgba(12, 42, 54, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = hover ? '#f6d365' : 'rgba(230, 186, 69, 0.55)';
+    }
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.font = opts.font || '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = opts.disabled ? '#6f9290' : opts.primary ? '#04141d' : '#eef5f0';
+    ctx.fillText(label, x + w * 0.5, y + h * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  function drawCoinIcon(x, y, r = 10) {
+    ctx.save();
+    ctx.fillStyle = '#f5d56b';
+    ctx.strokeStyle = '#a3761b';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#c49228';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(x, y, r * 0.62, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------ HUD & Overlays
+  function drawHUD() {
+    const s = gameState;
+    ctx.save();
+    ctx.fillStyle = 'rgba(4, 17, 26, 0.86)';
+    ctx.fillRect(0, 0, W, 60);
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.38)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, 60); ctx.lineTo(W, 60); ctx.stroke();
+
+    // Coin purse
+    drawCoinIcon(34, 30, 12);
+    ctx.font = '700 22px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f6d365';
+    ctx.fillText(`${s.coins}`, 54, 31);
+
+    // Casts remaining
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('CASTS', 142, 18);
+    ctx.fillStyle = s.castsLeft <= 3 ? '#eb6367' : '#eef5f0';
+    ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`${s.castsLeft} / ${TOTAL_CASTS}`, 142, 39);
+
+    // Goal Progress Bar toward 600 coins
+    const barX = 248, barY = 29, barW = 246, barH = 14;
+    const goalPct = Math.min(1, s.coinsEarned / GOAL_COINS);
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`GOAL  ${s.coinsEarned} / ${GOAL_COINS} COINS`, barX, 16);
+
+    roundRect(barX, barY, barW, barH, 7);
+    ctx.fillStyle = '#0c2936';
+    ctx.fill();
+    if (goalPct > 0) {
+      roundRect(barX, barY, Math.max(12, barW * goalPct), barH, 7);
+      const gg = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      gg.addColorStop(0, '#38b87c');
+      gg.addColorStop(1, '#f6d365');
+      ctx.fillStyle = gg;
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.45)';
+    ctx.lineWidth = 1;
+    roundRect(barX, barY, barW, barH, 7);
+    ctx.stroke();
+
+    // Catches & Species count
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('CAUGHT', 524, 18);
+    ctx.fillStyle = '#eef5f0';
+    ctx.font = '700 19px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`${s.caughtCount}  (${speciesDiscoveredCount()}/10 spp)`, 524, 39);
+
+    // Current Gear Tiers summary
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('GEAR TIERS', 714, 17);
+    const gearBadges = [
+      ['Rod', s.gear.rod],
+      ['Line', s.gear.line],
+      ['Lure', s.gear.lure],
+      ['Lantern', s.gear.lantern],
+    ];
+    gearBadges.forEach(([lbl, tier], i) => {
+      const gx = 714 + i * 64;
+      ctx.fillStyle = '#cfe3dc';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`${lbl[0]}${lbl.slice(1, 3)} ${tier}`, gx, 38);
+    });
+
+    // Top-right HUD Buttons (Shop, Log, Mute, Pause)
+    const canShopOrLog = ['aim', 'title', 'end'].includes(s.mode);
+    addButton('hud-shop', 974, 13, 74, 34, 'Shop [B]', () => openOverlay('shop'), {
+      disabled: !canShopOrLog && s.mode !== 'shop',
+      primary: s.mode === 'shop',
+      font: '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    addButton('hud-log', 1056, 13, 70, 34, 'Log [L]', () => openOverlay('log'), {
+      disabled: !canShopOrLog && s.mode !== 'log',
+      primary: s.mode === 'log',
+      font: '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    addButton('hud-mute', 1134, 13, 62, 34, s.muted ? 'Unmute' : 'Mute', () => toggleMute(), {
+      font: '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    addButton('hud-pause', 1204, 13, 62, 34, 'Pause', () => togglePause(), {
+      disabled: s.mode === 'title' || s.mode === 'end',
+      font: '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+
+    // Bottom Context Instruction Bar
+    ctx.fillStyle = 'rgba(4, 17, 26, 0.86)';
+    ctx.fillRect(0, H - 36, W, 36);
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.28)';
+    ctx.beginPath(); ctx.moveTo(0, H - 36); ctx.lineTo(W, H - 36); ctx.stroke();
+
+    let instruction = 'Move mouse to aim · Hold Click or Space to cast · [B] Shop · [L] Catch Log';
+    if (s.statusTimer > 0 && s.statusMsg) {
+      instruction = s.statusMsg;
+    } else if (s.mode === 'title') {
+      instruction = 'Click Start Evening or press Space to begin your 18-cast night on the dock.';
+    } else if (s.mode === 'charging') {
+      instruction = 'Release Click or Space to cast! Aim for the gold sweet spot for tighter accuracy.';
+    } else if (s.mode === 'casting') {
+      instruction = 'Line flying out across the water…';
+    } else if (s.mode === 'waiting') {
+      instruction = 'Watch the bobber closely — wait for a deep plunge! Clicking on nibbles scares the fish.';
+    } else if (s.mode === 'bite') {
+      instruction = 'BITE! Click or press Space RIGHT NOW to set the hook!';
+    } else if (s.mode === 'reeling') {
+      instruction = s.fight.surgeActiveTimer > 0 || s.fight.telegraphTimer > 0
+        ? 'IT SURGES! Release Click/Space to ease tension before the line snaps!'
+        : 'Hold Click or Space to reel in · Keep tension in the green/gold zone!';
+    } else if (s.mode === 'catch') {
+      instruction = 'Click Continue or press Space to stow your catch.';
+    } else if (s.mode === 'shop') {
+      instruction = 'Click Buy or press 1–4 to upgrade gear · Esc or B to return to dock.';
+    } else if (s.mode === 'log') {
+      instruction = 'Catch Log · Discover all 10 species across Shallows, Deep, and Abyss · Esc or L to close.';
+    } else if (s.mode === 'pause') {
+      instruction = 'Game paused · Press Esc or P to resume.';
+    } else if (s.mode === 'end') {
+      instruction = 'Evening complete! Click Play Again or press R for a fresh evening.';
+    }
+
+    ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = s.mode === 'bite' ? '#f6d365' : s.statusTimer > 0 ? '#a8e8dd' : '#d5e6df';
+    ctx.fillText(instruction, W * 0.5, H - 17);
+    ctx.restore();
+  }
+
+  function drawChargeMeter() {
+    const s = gameState;
+    if (s.mode !== 'charging') return;
+    const mx = 228, my = 210, mw = 26, mh = 134;
+    drawCard(mx - 10, my - 28, mw + 20, mh + 42, 8);
+    ctx.save();
+    ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f6d365';
+    ctx.fillText('CAST', mx + mw * 0.5, my - 12);
+
+    ctx.fillStyle = '#092231';
+    roundRect(mx, my, mw, mh, 5);
+    ctx.fill();
+
+    // Sweet spot zone (75% - 92%)
+    ctx.fillStyle = 'rgba(246, 211, 101, 0.25)';
+    ctx.fillRect(mx + 2, my + mh * 0.08, mw - 4, mh * 0.17);
+
+    const fillH = mh * s.charge;
+    const g = ctx.createLinearGradient(0, my + mh, 0, my);
+    g.addColorStop(0, '#38b87c');
+    g.addColorStop(0.75, '#f6d365');
+    g.addColorStop(1, '#e6ba45');
+    ctx.fillStyle = g;
+    roundRect(mx + 3, my + mh - fillH, mw - 6, Math.max(4, fillH), 3);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFightHUD() {
+    const s = gameState;
+    if (s.mode !== 'reeling' || !s.activeFish) return;
+    const f = s.fight;
+    const surging = f.surgeActiveTimer > 0;
+    const telegraph = f.telegraphTimer > 0;
+
+    // Top-center Surge Alert Banner
+    if (surging || telegraph) {
+      const bw = 310, bh = 42;
+      const bx = (W - bw) * 0.5, by = 82;
+      ctx.save();
+      roundRect(bx, by, bw, bh, 10);
+      ctx.fillStyle = surging ? 'rgba(180, 42, 48, 0.92)' : 'rgba(204, 152, 34, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = '#fff2b8';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.font = '700 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = surging ? '#fff5f0' : '#061824';
+      ctx.fillText(surging ? '⚠ IT SURGES! Ease the line!' : '⚠ It surges! Get ready…', W * 0.5, by + bh * 0.5 + 1);
+      ctx.restore();
+    }
+
+    // Fight Control Card (bottom center above instruction bar)
+    const cw = 640, ch = 110;
+    const cx = (W - cw) * 0.5, cy = H - 158;
+    drawCard(cx, cy, cw, ch, 12);
+
+    ctx.save();
+    // Header: Hooked fish hint + Stamina
+    ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f6d365';
+    const stars = '★'.repeat(s.activeFish.species.rarity);
+    ctx.fillText(`HOOKED (${stars}) — Pull it to the dock!`, cx + 22, cy + 25);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#a8e8dd';
+    ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`Fish Stamina: ${Math.max(0, Math.round((f.stamina / f.maxStamina) * 100))}%`, cx + cw - 22, cy + 25);
+
+    // TENSION METER (Green / Gold / Red zones)
+    const tx = cx + 22, ty = cy + 44, tw = cw - 44, th = 22;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#cfe3dc';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('LINE TENSION', tx, ty - 6);
+
+    roundRect(tx, ty, tw, th, 6);
+    ctx.fillStyle = '#071b26';
+    ctx.fill();
+
+    // Zones background
+    ctx.save();
+    roundRect(tx + 2, ty + 2, tw - 4, th - 4, 4);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(56, 184, 124, 0.32)';
+    ctx.fillRect(tx + 2, ty + 2, (tw - 4) * 0.45, th - 4);
+    ctx.fillStyle = 'rgba(230, 186, 69, 0.34)';
+    ctx.fillRect(tx + 2 + (tw - 4) * 0.45, ty + 2, (tw - 4) * 0.30, th - 4);
+    ctx.fillStyle = 'rgba(212, 67, 72, 0.42)';
+    ctx.fillRect(tx + 2 + (tw - 4) * 0.75, ty + 2, (tw - 4) * 0.25, th - 4);
+
+    // Active fill
+    const fillCol = f.tension > 0.75 ? '#e6555a' : f.tension > 0.45 ? '#f5d56b' : '#43c98a';
+    ctx.fillStyle = fillCol;
+    ctx.fillRect(tx + 2, ty + 2, (tw - 4) * Math.max(0.02, Math.min(1, f.tension)), th - 4);
+    ctx.restore();
+
+    // Tension Needle
+    const nx = tx + 2 + (tw - 4) * Math.min(1, f.tension);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(nx - 2, ty - 2, 4, th + 4);
+
+    // DISTANCE BAR
+    const dx = cx + 110, dy = cy + 82, dw = cw - 134, dh = 12;
+    ctx.fillStyle = '#cfe3dc';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('DISTANCE', tx, dy + 9);
+
+    roundRect(dx, dy, dw, dh, 6);
+    ctx.fillStyle = '#071b26';
+    ctx.fill();
+    const prog = Math.max(0, Math.min(1, f.dist / f.maxDist));
+    const landedW = dw * (1 - prog);
+    roundRect(dx, dy, Math.max(8, landedW), dh, 6);
+    ctx.fillStyle = '#57b8b3';
+    ctx.fill();
+
+    // Fish marker on distance bar (approaches left dock as dist -> 0)
+    const markerX = dx + dw * prog;
+    ctx.fillStyle = '#f6d365';
+    ctx.beginPath(); ctx.arc(markerX, dy + dh * 0.5, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawTitleOverlay() {
+    const cw = 640, ch = 370;
+    const cx = (W - cw) * 0.5, cy = 195;
+    drawCard(cx, cy, cw, ch, 16);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('NIGHT FISHING ON MOONLIT WATERS', W * 0.5, cy + 44);
+
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 58px Georgia, "Times New Roman", serif';
+    ctx.fillText('Lantern Tide', W * 0.5, cy + 102);
+
+    ctx.fillStyle = '#dbeae3';
+    ctx.font = '400 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Cast across three moonlit depths, tame surging fish, and beat 600 coins in 18 casts.', W * 0.5, cy + 148);
+
+    // Goal & Controls pills
+    ctx.fillStyle = 'rgba(13, 46, 58, 0.85)';
+    roundRect(cx + 42, cy + 178, cw - 84, 86, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(140, 217, 207, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f5d56b';
+    ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('GOAL: 600 Coins in 18 Casts  ·  10 Species  ·  4 Gear Upgrades', W * 0.5, cy + 206);
+    ctx.fillStyle = '#b9dad3';
+    ctx.font = '400 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Aim with Mouse · Hold & Release Click/Space to Cast & Reel · [B] Shop · [L] Log', W * 0.5, cy + 236);
+
+    addButton('start-btn', W * 0.5 - 115, cy + 286, 230, 52, 'Start Evening', startEvening, {
+      primary: true,
+      radius: 10,
+      font: '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    ctx.restore();
+  }
+
+  function drawCatchCard() {
+    const c = gameState.lastCatch;
+    if (!c) return;
+    const cw = 520, ch = 430;
+    const cx = (W - cw) * 0.5, cy = 155;
+    drawCard(cx, cy, cw, ch, 16);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    if (c.isNew) {
+      roundRect(W * 0.5 - 86, cy + 18, 172, 26, 13);
+      ctx.fillStyle = '#f6d365';
+      ctx.fill();
+      ctx.fillStyle = '#04141d';
+      ctx.font = '700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('★  NEW SPECIES!  ★', W * 0.5, cy + 35);
+    } else {
+      ctx.fillStyle = '#84aba8';
+      ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('CAUGHT!', W * 0.5, cy + 35);
+    }
+
+    // Portrait frame
+    roundRect(cx + 48, cy + 54, cw - 96, 152, 12);
+    ctx.fillStyle = 'rgba(10, 39, 52, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(W * 0.5, cy + 130);
+    drawFish(ctx, c.species, { scale: 1.9, wag: gameState.time * 4 });
+    ctx.restore();
+
+    ctx.fillStyle = '#f2f7f2';
+    ctx.font = '700 30px Georgia, "Times New Roman", serif';
+    ctx.fillText(c.species.name, W * 0.5, cy + 236);
+
+    const stars = '★'.repeat(c.species.rarity) + '☆'.repeat(5 - c.species.rarity);
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(stars, W * 0.5, cy + 266);
+
+    // Stats row
+    const stats = [
+      ['LENGTH', `${c.len} cm`],
+      ['WEIGHT', `${c.weight.toFixed(1)} kg`],
+      ['VALUE', `+${c.value} coins`],
+    ];
+    stats.forEach(([k, v], i) => {
+      const sx = cx + 95 + i * 165;
+      ctx.fillStyle = '#84aba8';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(k, sx, cy + 304);
+      ctx.fillStyle = i === 2 ? '#f6d365' : '#eef5f0';
+      ctx.font = '700 19px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(v, sx, cy + 328);
+    });
+
+    const btnLabel = gameState.castsLeft === 0 ? 'View Evening Summary' : 'Continue';
+    addButton('catch-continue', W * 0.5 - 110, cy + 356, 220, 48, btnLabel, dismissCatchCard, {
+      primary: true,
+      radius: 10,
+      font: '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    });
+    ctx.restore();
+  }
+
+  function drawLogOverlay() {
+    const s = gameState;
+    const cw = 980, ch = 580;
+    const cx = (W - cw) * 0.5, cy = 96;
+    drawCard(cx, cy, cw, ch, 16);
+
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 28px Georgia, "Times New Roman", serif';
+    ctx.fillText('Catch Log', cx + 32, cy + 44);
+
+    ctx.fillStyle = '#b9dad3';
+    ctx.font = '600 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`Species Discovered: ${speciesDiscoveredCount()} / 10   ·   Total Fish Caught: ${s.caughtCount}`, cx + 195, cy + 44);
+
+    addButton('log-close', cx + cw - 120, cy + 20, 90, 34, 'Close', closeOverlay);
+
+    // 2x5 Grid
+    const cols = 5, rows = 2;
+    const cellW = 176, cellH = 224, gapX = 14, gapY = 16;
+    const startX = cx + 30, startY = cy + 78;
+
+    SPECIES.forEach((sp, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = startX + col * (cellW + gapX);
+      const y = startY + row * (cellH + gapY);
+      const entry = s.log[sp.id];
+
+      roundRect(x, y, cellW, cellH, 10);
+      ctx.fillStyle = entry ? 'rgba(13, 47, 60, 0.92)' : 'rgba(6, 24, 34, 0.78)';
+      ctx.fill();
+      ctx.strokeStyle = entry ? 'rgba(230, 186, 69, 0.55)' : 'rgba(132, 171, 168, 0.22)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Fish portrait / silhouette
+      ctx.save();
+      ctx.translate(x + cellW * 0.5, y + 66);
+      drawFish(ctx, sp, { scale: 0.9, silhouette: !entry, wag: entry ? s.time * 2.5 + idx : 0 });
+      ctx.restore();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = entry ? '#eef5f0' : '#6f9290';
+      ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(entry ? sp.name : '???', x + cellW * 0.5, y + 126);
+
+      ctx.fillStyle = entry ? '#f6d365' : 'rgba(230, 186, 69, 0.4)';
+      ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('★'.repeat(sp.rarity) + '☆'.repeat(5 - sp.rarity), x + cellW * 0.5, y + 148);
+
+      if (entry) {
+        ctx.fillStyle = '#a8e8dd';
+        ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText(`Caught: ${entry.count}`, x + cellW * 0.5, y + 174);
+        ctx.fillText(`Best: ${entry.bestWeight.toFixed(1)} kg`, x + cellW * 0.5, y + 192);
+        ctx.fillStyle = '#f5d56b';
+        ctx.fillText(`Earned: ${entry.totalCoins} c`, x + cellW * 0.5, y + 210);
+      } else {
+        ctx.fillStyle = '#5d807e';
+        ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText(sp.zones.map((z) => z[0].toUpperCase() + z.slice(1)).join(' / '), x + cellW * 0.5, y + 180);
+        if (sp.requiresLure) {
+          ctx.fillText('Needs Lure Tier 3', x + cellW * 0.5, y + 198);
+        }
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawGearIcon(key, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = '#f6d365';
+    ctx.fillStyle = '#57b8b3';
+    ctx.lineWidth = 2.4;
+    if (key === 'rod') {
+      ctx.beginPath(); ctx.moveTo(-16, 16); ctx.quadraticCurveTo(0, -10, 18, -16); ctx.stroke();
+      ctx.fillStyle = '#f6d365'; ctx.beginPath(); ctx.arc(-9, 10, 4, 0, Math.PI * 2); ctx.fill();
+    } else if (key === 'line') {
+      ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#a8e8dd'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.stroke();
+    } else if (key === 'lure') {
+      ctx.fillStyle = '#f6d365';
+      ctx.beginPath(); ctx.ellipse(0, -2, 8, 13, 0.35, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#a8e8dd';
+      ctx.beginPath(); ctx.arc(-3, 12, 5, 0, Math.PI); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#fff0b3';
+      ctx.fillRect(-7, -9, 14, 18);
+      ctx.strokeStyle = '#e6ba45';
+      ctx.strokeRect(-7, -9, 14, 18);
+      ctx.beginPath(); ctx.arc(0, -11, 6, Math.PI, 0); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawShopOverlay() {
+    const s = gameState;
+    const cw = 880, ch = 500;
+    const cx = (W - cw) * 0.5, cy = 128;
+    drawCard(cx, cy, cw, ch, 16);
+
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 28px Georgia, "Times New Roman", serif';
+    ctx.fillText('Dockside Tackle Shop', cx + 32, cy + 44);
+
+    drawCoinIcon(cx + 425, cy + 42, 11);
+    ctx.fillStyle = '#f5d56b';
+    ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(`${s.coins} coins`, cx + 444, cy + 49);
+
+    addButton('shop-close', cx + cw - 122, cy + 20, 90, 34, 'Close', closeOverlay);
+
+    const cardW = 194, cardH = 382, gap = 14;
+    const startX = cx + 30, startY = cy + 84;
+
+    GEAR_ORDER.forEach((key, i) => {
+      const def = GEAR[key];
+      const tier = s.gear[key];
+      const maxed = tier >= def.maxTier;
+      const cur = def.tiers[tier - 1];
+      const next = maxed ? null : def.tiers[tier];
+      const x = startX + i * (cardW + gap);
+      const y = startY;
+
+      roundRect(x, y, cardW, cardH, 12);
+      ctx.fillStyle = 'rgba(11, 39, 51, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = maxed ? 'rgba(56, 184, 124, 0.65)' : 'rgba(230, 186, 69, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      drawGearIcon(key, x + cardW * 0.5, y + 48);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#f2f7f2';
+      ctx.font = '700 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(def.label, x + cardW * 0.5, y + 92);
+
+      // Tier Pips
+      for (let p = 1; p <= def.maxTier; p++) {
+        const px = x + cardW * 0.5 + (p - (def.maxTier + 1) * 0.5) * 20;
+        ctx.beginPath();
+        ctx.arc(px, y + 118, 6, 0, Math.PI * 2);
+        if (p <= tier) {
+          ctx.fillStyle = '#f6d365';
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = '#6f9290';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+
+      ctx.fillStyle = '#8cd9cf';
+      ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`Tier ${tier}: ${cur.name}`, x + cardW * 0.5, y + 148);
+
+      if (next) {
+        ctx.fillStyle = '#84aba8';
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText('NEXT UPGRADE', x + cardW * 0.5, y + 184);
+        ctx.fillStyle = '#f6d365';
+        ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText(next.name, x + cardW * 0.5, y + 206);
+
+        // Wrap effect line simply
+        ctx.fillStyle = '#cfe3dc';
+        ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const parts = next.effect.split(' · ');
+        parts.forEach((pt, idx) => ctx.fillText(pt, x + cardW * 0.5, y + 236 + idx * 18));
+
+        const canAfford = s.coins >= next.price;
+        addButton(`buy-${key}`, x + 18, y + 314, cardW - 36, 46, `Buy ${next.price} c [${def.shortcut}]`, () => buyGear(key), {
+          disabled: !canAfford,
+          primary: canAfford,
+          radius: 8,
+          font: '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        });
+      } else {
+        ctx.fillStyle = '#66d19e';
+        ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillText('MAXED OUT', x + cardW * 0.5, y + 215);
+        ctx.fillStyle = '#cfe3dc';
+        ctx.font = '400 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        cur.effect.split(' · ').forEach((pt, idx) => ctx.fillText(pt, x + cardW * 0.5, y + 245 + idx * 18));
+        addButton(`buy-${key}`, x + 18, y + 314, cardW - 36, 46, 'Max Tier', () => {}, {
+          disabled: true,
+          radius: 8,
+        });
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawPauseOverlay() {
+    const cw = 420, ch = 290;
+    const cx = (W - cw) * 0.5, cy = 225;
+    drawCard(cx, cy, cw, ch, 16);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 32px Georgia, "Times New Roman", serif';
+    ctx.fillText('Evening Paused', W * 0.5, cy + 52);
+
+    ctx.fillStyle = '#b9dad3';
+    ctx.font = '400 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('Click/Space: Cast, Hook, Reel · [B] Shop · [L] Log · [M] Mute', W * 0.5, cy + 92);
+
+    addButton('pause-resume', W * 0.5 - 110, cy + 124, 220, 44, 'Resume [P / Esc]', togglePause, { primary: true });
+    addButton('pause-restart', W * 0.5 - 110, cy + 182, 220, 40, 'Restart Evening [R]', restartEvening);
+    addButton('pause-mute', W * 0.5 - 110, cy + 234, 220, 38, gameState.muted ? 'Sound: Off [M]' : 'Sound: On [M]', toggleMute);
+    ctx.restore();
+  }
+
+  function drawEndOverlay() {
+    const s = gameState;
+    const cw = 720, ch = 500;
+    const cx = (W - cw) * 0.5, cy = 128;
+    drawCard(cx, cy, cw, ch, 16);
+
+    const grade = computeGrade(s);
+    const goalMet = s.coinsEarned >= GOAL_COINS;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = goalMet ? '#66d19e' : '#f6d365';
+    ctx.font = '700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText(goalMet ? 'GOAL ACHIEVED · LANTERN TIDE COMPLETE' : 'EVENING COMPLETE', W * 0.5, cy + 36);
+
+    ctx.fillStyle = '#f2f7f2';
+    ctx.font = '700 32px Georgia, "Times New Roman", serif';
+    ctx.fillText('Evening Report', W * 0.5, cy + 72);
+
+    // Grade Crest
+    ctx.fillStyle = '#092231';
+    ctx.strokeStyle = '#f6d365';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(cx + 120, cy + 178, 56, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#84aba8';
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    ctx.fillText('GRADE', cx + 120, cy + 144);
+    ctx.fillStyle = '#f6d365';
+    ctx.font = '700 54px Georgia, "Times New Roman", serif';
+    ctx.fillText(grade, cx + 120, cy + 196);
+
+    // Stats Box
+    ctx.textAlign = 'left';
+    const rows = [
+      ['Coins Earned', `${s.coinsEarned} / ${GOAL_COINS} coins`],
+      ['Coins in Purse', `${s.coins} coins`],
+      ['Casts Used', `${s.castsUsed} / ${TOTAL_CASTS}`],
+      ['Hooked / Caught / Escaped', `${s.hookedCount} hooked · ${s.caughtCount} caught · ${s.escapedCount} lost`],
+      ['Species Discovered', `${speciesDiscoveredCount()} / 10 species`],
+    ];
+    rows.forEach(([k, v], i) => {
+      const ry = cy + 125 + i * 32;
+      ctx.fillStyle = '#84aba8';
+      ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(k, cx + 215, ry);
+      ctx.fillStyle = i === 0 ? '#f6d365' : '#eef5f0';
+      ctx.font = '700 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(v, cx + 435, ry);
+    });
+
+    // Best Catch Card
+    roundRect(cx + 42, cy + 296, cw - 84, 114, 12);
+    ctx.fillStyle = 'rgba(10, 38, 50, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230, 186, 69, 0.42)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    if (s.bestCatch) {
+      ctx.save();
+      ctx.translate(cx + 130, cy + 354);
+      drawFish(ctx, s.bestCatch.species, { scale: 1.15, wag: s.time * 3 });
+      ctx.restore();
+      ctx.fillStyle = '#84aba8';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('BEST CATCH OF THE EVENING', cx + 225, cy + 328);
+      ctx.fillStyle = '#f6d365';
+      ctx.font = '700 22px Georgia, "Times New Roman", serif';
+      ctx.fillText(s.bestCatch.species.name, cx + 225, cy + 356);
+      ctx.fillStyle = '#dbeae3';
+      ctx.font = '500 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`${s.bestCatch.len} cm · ${s.bestCatch.weight.toFixed(1)} kg · +${s.bestCatch.value} coins`, cx + 225, cy + 384);
+    } else {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#84aba8';
+      ctx.font = '500 16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText('No fish landed this evening — try easing tension during surges!', W * 0.5, cy + 356);
+    }
+
+    addButton('end-replay', W * 0.5 - 210, cy + 430, 196, 46, 'Play Again [R]', restartEvening, { primary: true });
+    addButton('end-log', W * 0.5 + 14, cy + 430, 196, 46, 'Catch Log [L]', () => openOverlay('log'));
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------ Actions & State Transitions
+  function startEvening() {
+    if (isShotMode) return;
+    audio.ensure();
+    gameState.mode = 'aim';
+    setStatus('Aim with mouse and hold Click or Space to cast!', 3.2);
+  }
+
+  function restartEvening() {
+    if (isShotMode) return;
+    audio.ensure();
+    const keepMute = gameState.muted;
+    gameState = freshGameState();
+    gameState.muted = keepMute;
+    gameState.mode = 'aim';
+    setStatus('A fresh lantern-lit evening begins! Goal: 600 coins in 18 casts.', 3.2);
+  }
+
+  function toggleMute() {
+    audio.setMuted(!audio.muted);
+    gameState.muted = audio.muted;
+  }
+
+  function openOverlay(kind) {
+    if (isShotMode) return;
+    const s = gameState;
+    if (s.mode === kind) {
+      closeOverlay();
+      return;
+    }
+    if (['aim', 'title', 'end'].includes(s.mode)) {
+      s.returnMode = s.mode;
+      s.mode = kind;
+    }
+  }
+
+  function closeOverlay() {
+    if (isShotMode) return;
+    const s = gameState;
+    if (s.mode === 'shop' || s.mode === 'log') {
+      s.mode = s.returnMode || 'aim';
+    }
+  }
+
+  function togglePause() {
+    if (isShotMode) return;
+    const s = gameState;
+    if (s.mode === 'title' || s.mode === 'end') return;
+    if (s.mode === 'pause') {
+      s.mode = s.returnMode || 'aim';
+    } else if (['aim', 'charging', 'casting', 'waiting', 'bite', 'reeling'].includes(s.mode)) {
+      s.returnMode = s.mode;
+      s.mode = 'pause';
+    }
+  }
+
+  function buyGear(key) {
+    if (isShotMode) return;
+    const s = gameState;
+    const def = GEAR[key];
+    const curTier = s.gear[key];
+    if (curTier >= def.maxTier) return;
+    const next = def.tiers[curTier];
+    if (s.coins < next.price) {
+      setStatus(`Need ${next.price - s.coins} more coins for ${next.name}.`, 2.0);
+      return;
+    }
+    s.coins -= next.price;
+    s.gear[key] = curTier + 1;
+    audio.shopPurchase();
+    setStatus(`Equipped ${next.name}! (${next.effect})`, 3.0);
+  }
+
+  function beginCharge() {
+    const s = gameState;
+    if (s.mode !== 'aim' || s.castsLeft <= 0) return;
+    audio.ensure();
+    s.mode = 'charging';
+    s.charge = 0.08;
+    s.chargeDir = 1;
+  }
+
+  function releaseCharge() {
+    const s = gameState;
+    if (s.mode !== 'charging') return;
+    const maxReach = maxReachForRod(s.gear.rod);
+    const desired = Math.min(s.aimX, maxReach);
+    // Sweet-spot accuracy around 0.72..0.94 gives tightest scatter
+    const accuracyErr = Math.max(0, Math.abs(s.charge - 0.82) - 0.08);
+    const scatter = (rng() - 0.5) * (16 + accuracyErr * 150);
+    const targetX = Math.max(296, Math.min(maxReach, desired + scatter));
+
+    const rod = getRodGeometry();
+    s.bobber = {
+      x: rod.tipX,
+      y: rod.tipY,
+      startX: rod.tipX,
+      startY: rod.tipY,
+      targetX,
+      t: 0,
+      dur: 0.44,
+      dip: 0,
+    };
+    s.castsLeft -= 1;
+    s.castsUsed += 1;
+    s.mode = 'casting';
+    audio.castWhoosh();
+  }
+
+  function scheduleNextWaitingFish() {
+    const s = gameState;
+    const zone = zoneAtX(s.bobber.targetX);
+    const sp = pickSpeciesForZone(zone.id, s.gear.lure);
+    s.activeFish = rollFishSpecimen(sp);
+
+    const pace = s.gear.lantern >= 2 ? 0.7 : 1.0;
+    s.waitTimer = (1.35 + rng() * 1.9) * pace;
+    s.nibblesLeft = 1 + Math.floor(rng() * 3); // 1 to 3 nibbles
+    s.nextNibbleAt = s.waitTimer * (0.35 + rng() * 0.45);
+    s.bobber.dip = 0;
+  }
+
+  function handleActionPress() {
+    if (isShotMode) return;
+    const s = gameState;
+    audio.ensure();
+    if (s.mode === 'title') { startEvening(); return; }
+    if (s.mode === 'catch') { dismissCatchCard(); return; }
+    if (s.mode === 'aim') { beginCharge(); return; }
+    if (s.mode === 'waiting') {
+      // Clicking during wait/nibble scares the fish and resets the wait
+      spawnSplash(s.bobber.x, WATER_Y, 6, 0.55);
+      setFloatingCue('Spooked!', s.bobber.x, WATER_Y - 34, '#eb6367', 0.85);
+      setStatus('Too early! The fish bolted — waiting for another…', 2.2);
+      scheduleNextWaitingFish();
+      return;
+    }
+    if (s.mode === 'bite') {
+      // Hooked!
+      s.hookedCount += 1;
+      const fish = s.activeFish;
+      const distNorm = 42 + ((s.bobber.targetX - 295) / (1235 - 295)) * 52;
+      const stam = fish.species.stamina * (0.85 + fish.ratio * 0.3);
+      s.fight = {
+        dist: distNorm,
+        maxDist: distNorm,
+        stamina: stam,
+        maxStamina: stam,
+        tension: 0.28,
+        snapTimer: 0,
+        surgeTimer: 1.5 + rng() * 1.2,
+        telegraphTimer: 0,
+        surgeActiveTimer: 0,
+      };
+      s.mode = 'reeling';
+      s.floatingCue = null;
+      spawnSplash(s.bobber.x, WATER_Y, 16, 1.15);
+      audio.splash();
+      return;
+    }
+  }
+
+  function dismissCatchCard() {
+    if (isShotMode) return;
+    const s = gameState;
+    s.lastCatch = null;
+    s.activeFish = null;
+    if (s.castsLeft <= 0) {
+      s.mode = 'end';
+    } else {
+      s.mode = 'aim';
+    }
+  }
+
+  // ------------------------------------------------------------------ Update Loop
+  function update(dt) {
+    const s = gameState;
+    s.time += dt;
+    if (s.statusTimer > 0) s.statusTimer = Math.max(0, s.statusTimer - dt);
+
+    // Ambient bubbles
+    for (const b of bubbles) {
+      b.y -= b.spd * dt;
+      if (b.y < WATER_Y + 10) b.y = seabedYAt(b.x) - 8;
+    }
+
+    // Ambient swimmers
+    for (const sw of s.swimmers) {
+      if (!isShotMode && (s.mode === 'waiting' || s.mode === 'bite') && Math.abs(sw.x - s.bobber.targetX) < 160) {
+        // Swim curiously toward bobber
+        const dx = s.bobber.targetX - sw.x;
+        sw.dir = dx >= 0 ? 1 : -1;
+        sw.x += sw.dir * sw.speed * 1.15 * dt;
+        sw.y += (WATER_Y + 34 - sw.y) * 0.9 * dt;
+      } else {
+        sw.x += sw.dir * sw.speed * dt;
+        sw.y = sw.baseY + Math.sin(s.time * 1.6 + sw.phase) * 5;
+        if (sw.x < sw.minX) { sw.x = sw.minX; sw.dir = 1; }
+        if (sw.x > sw.maxX) { sw.x = sw.maxX; sw.dir = -1; }
+      }
+    }
+
+    // Particles & ripples
+    for (let i = s.particles.length - 1; i >= 0; i--) {
+      const p = s.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { s.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.kind === 'spark' ? 95 : 320) * dt;
+    }
+    for (let i = s.ripples.length - 1; i >= 0; i--) {
+      const r = s.ripples[i];
+      r.life -= dt;
+      if (r.life <= 0) s.ripples.splice(i, 1);
+    }
+    if (s.floatingCue) {
+      s.floatingCue.life -= dt;
+      s.floatingCue.y -= 18 * dt;
+      if (s.floatingCue.life <= 0) s.floatingCue = null;
+    }
+
+    // Shot mode: keep animations lively, freeze game progression!
+    if (isShotMode) {
+      if (s.mode === 'reeling') {
+        if (rng() < dt * 11) {
+          const prog = s.fight.dist / s.fight.maxDist;
+          const fx = 305 + prog * (s.bobber.targetX - 305);
+          spawnSplash(fx, WATER_Y, 2, 0.75);
+        }
+      } else if (s.mode === 'catch' && rng() < dt * 7) {
+        spawnSparkles(W * 0.5 + (rng() - 0.5) * 340, 290 + (rng() - 0.5) * 140, 2, true);
+      }
+      return;
+    }
+
+    if (s.mode === 'pause' || s.mode === 'title' || s.mode === 'shop' || s.mode === 'log' || s.mode === 'end' || s.mode === 'catch') {
+      s.rodBend += (0.06 - s.rodBend) * Math.min(1, dt * 6);
+      return;
+    }
+
+    if (s.mode === 'aim') {
+      const maxReach = maxReachForRod(s.gear.rod);
+      s.aimX = Math.max(298, Math.min(maxReach, pointer.x));
+      s.rodBend += (0.06 - s.rodBend) * Math.min(1, dt * 8);
+      return;
+    }
+
+    if (s.mode === 'charging') {
+      s.charge += s.chargeDir * 0.95 * dt;
+      if (s.charge >= 1) { s.charge = 1; s.chargeDir = -1; }
+      if (s.charge <= 0.1) { s.charge = 0.1; s.chargeDir = 1; }
+      s.rodBend = 0.1 + s.charge * 0.25;
+      return;
+    }
+
+    if (s.mode === 'casting') {
+      const b = s.bobber;
+      b.t += dt / b.dur;
+      if (b.t >= 1) {
+        b.x = b.targetX;
+        b.y = WATER_Y;
+        spawnSplash(b.x, WATER_Y, 14, 1);
+        audio.splash();
+        s.mode = 'waiting';
+        scheduleNextWaitingFish();
+      } else {
+        const p = b.t;
+        b.x = b.startX + (b.targetX - b.startX) * p;
+        const arc = Math.sin(p * Math.PI) * 145;
+        b.y = b.startY + (WATER_Y - b.startY) * p - arc;
+      }
+      s.rodBend += (0.12 - s.rodBend) * Math.min(1, dt * 10);
+      return;
+    }
+
+    if (s.mode === 'waiting') {
+      s.waitTimer -= dt;
+      s.bobber.y = WATER_Y + Math.sin(s.time * 3.2) * 1.5;
+      s.bobber.dip = Math.max(0, s.bobber.dip - 26 * dt);
+
+      if (s.nibblesLeft > 0 && s.waitTimer <= s.nextNibbleAt) {
+        s.nibblesLeft -= 1;
+        s.nextNibbleAt = s.waitTimer * (0.3 + rng() * 0.4);
+        s.bobber.dip = s.gear.lantern >= 2 ? 9 : 7;
+        s.ripples.push({ x: s.bobber.x, y: WATER_Y, r: 4, maxR: 26, life: 0.65, maxLife: 0.65, col: '#a8e8dd' });
+        setFloatingCue('…', s.bobber.x, WATER_Y - 24, '#cfe3dc', 0.6);
+        audio.nibbleBlip();
+      }
+
+      if (s.waitTimer <= 0) {
+        s.mode = 'bite';
+        s.biteWindow = s.gear.lantern >= 2 ? 1.15 : 0.92;
+        s.biteTimer = s.biteWindow;
+        s.bobber.dip = 17;
+        spawnSplash(s.bobber.x, WATER_Y, 12, 0.9);
+        spawnSparkles(s.bobber.x, WATER_Y - 12, 10, true);
+        setFloatingCue('!', s.bobber.x, WATER_Y - 34, '#f6d365', s.biteWindow);
+        audio.biteDing();
+      }
+      return;
+    }
+
+    if (s.mode === 'bite') {
+      s.biteTimer -= dt;
+      s.bobber.dip = 15 + Math.sin(s.time * 24) * 3;
+      if (s.biteTimer <= 0) {
+        s.escapedCount += 1;
+        s.activeFish = null;
+        setFloatingCue('Missed!', s.bobber.x, WATER_Y - 30, '#eb6367', 0.9);
+        setStatus('Missed the bite! Wait for the deep plunge and click quickly.', 2.6);
+        s.mode = s.castsLeft <= 0 ? 'end' : 'aim';
+      }
+      return;
+    }
+
+    if (s.mode === 'reeling') {
+      const f = s.fight;
+      const sp = s.activeFish.species;
+      const holding = pointer.down || spaceDown;
+
+      const rodSpeedMult = s.gear.rod === 1 ? 1.0 : s.gear.rod === 2 ? 1.28 : 1.60;
+      const lineHeadroom = s.gear.line === 1 ? 1.0 : s.gear.line === 2 ? 1.30 : 1.65;
+      const calmFactor = s.gear.line >= 3 ? 0.8 : 1.0;
+
+      // Surge cycle
+      if (f.surgeActiveTimer > 0) {
+        f.surgeActiveTimer -= dt;
+        if (rng() < dt * 15) {
+          const prog = f.dist / f.maxDist;
+          const fx = 305 + prog * (s.bobber.targetX - 305);
+          spawnSplash(fx, WATER_Y, 2, 0.8);
+        }
+        if (f.surgeActiveTimer <= 0) {
+          f.surgeTimer = sp.surgeFreq * (0.75 + rng() * 0.55);
+        }
+      } else if (f.telegraphTimer > 0) {
+        f.telegraphTimer -= dt;
+        if (f.telegraphTimer <= 0) {
+          f.surgeActiveTimer = (1.05 + sp.strength * 0.45) * calmFactor;
+        }
+      } else {
+        f.surgeTimer -= dt;
+        if (f.surgeTimer <= 0) {
+          f.telegraphTimer = 0.45;
+          audio.tensionCreak(s.time);
+        }
+      }
+
+      const surging = f.surgeActiveTimer > 0;
+      const staminaFactor = 0.65 + 0.35 * (f.stamina / f.maxStamina);
+
+      if (holding) {
+        const pullRate = (surging ? 4.5 : 19.5) * rodSpeedMult * (1.15 - 0.25 * sp.strength);
+        f.dist = Math.max(0, f.dist - pullRate * dt);
+        f.stamina = Math.max(0, f.stamina - (surging ? 8 : 22) * dt);
+
+        const tensionGain = (surging ? 0.92 : 0.36) * sp.strength * staminaFactor / lineHeadroom;
+        f.tension = Math.min(1, f.tension + tensionGain * dt);
+        audio.reelClick(s.time);
+        if (f.tension > 0.74) audio.tensionCreak(s.time);
+      } else {
+        f.tension = Math.max(0.08, f.tension - 0.62 * dt);
+        const runBack = (surging ? 14 : 4.5) * sp.strength * staminaFactor;
+        f.dist = Math.min(f.maxDist * 1.06, f.dist + runBack * dt);
+      }
+
+      s.rodBend += (0.25 + f.tension * 0.72 - s.rodBend) * Math.min(1, dt * 10);
+
+      if (f.tension >= 0.985) {
+        f.snapTimer += dt;
+        if (f.snapTimer >= 0.6) {
+          // Line Snap!
+          audio.lineSnap();
+          s.escapedCount += 1;
+          s.activeFish = null;
+          setFloatingCue('LINE SNAPPED!', W * 0.5, WATER_Y - 50, '#eb6367', 1.2);
+          setStatus('Line snapped! Release tension when the fish surges.', 3.2);
+          s.mode = s.castsLeft <= 0 ? 'end' : 'aim';
+          return;
+        }
+      } else {
+        f.snapTimer = Math.max(0, f.snapTimer - dt * 1.5);
+      }
+
+      if (f.dist <= 0) {
+        // Caught!
+        const specimen = s.activeFish;
+        const isNew = recordCatch(specimen);
+        s.lastCatch = { ...specimen, isNew };
+        s.mode = 'catch';
+        s.rodBend = 0.15;
+        spawnSparkles(W * 0.5, 290, 22, true);
+        spawnCoinBurst(W * 0.5, 320, 14);
+        audio.catchJingle();
+        setTimeout(() => audio.coinChime(), 180);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ Master Render
+  function render() {
+    uiButtons = [];
+    const s = gameState;
+    const t = s.time;
+
+    drawSkyAndMountains(t);
+    drawWaterAndUnderwater(t);
+    const rod = drawDockAndAngler(t);
+    drawLineAndBobberOrFish(rod, t);
+    drawParticlesAndCues();
+    drawChargeMeter();
+    drawFightHUD();
+
+    if (s.mode === 'title') drawTitleOverlay();
+    else if (s.mode === 'catch') drawCatchCard();
+    else if (s.mode === 'log') drawLogOverlay();
+    else if (s.mode === 'shop') drawShopOverlay();
+    else if (s.mode === 'pause') drawPauseOverlay();
+    else if (s.mode === 'end') drawEndOverlay();
+
+    drawHUD();
+
+    // Update pointer cursor
+    canvas.style.cursor = hoveredBtnId ? 'pointer' : (s.mode === 'aim' ? 'crosshair' : 'default');
+  }
+
+  // ------------------------------------------------------------------ Input Handling
+  function findHitButton(x, y) {
+    for (let i = uiButtons.length - 1; i >= 0; i--) {
+      const b = uiButtons[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b;
+    }
+    return null;
+  }
+
+  canvas.addEventListener('pointermove', (e) => {
+    const pt = toLogicalCoords(e.clientX, e.clientY);
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+    const hit = findHitButton(pt.x, pt.y);
+    hoveredBtnId = hit ? hit.id : null;
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const pt = toLogicalCoords(e.clientX, e.clientY);
+    pointer.x = pt.x;
+    pointer.y = pt.y;
+    pointer.down = true;
+    audio.ensure();
+
+    const hit = findHitButton(pt.x, pt.y);
+    if (hit) {
+      if (!hit.disabled) hit.onClick();
+      return;
+    }
+    handleActionPress();
+  });
+
+  window.addEventListener('pointerup', () => {
+    pointer.down = false;
+    if (!isShotMode && gameState.mode === 'charging') {
+      releaseCharge();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    if (k === 'm') { toggleMute(); return; }
+    if (isShotMode) return;
+    if (k === ' ' || e.code === 'Space') {
+      e.preventDefault();
+      if (!spaceDown) {
+        spaceDown = true;
+        handleActionPress();
+      }
+      return;
+    }
+    if (k === 'b') { openOverlay('shop'); return; }
+    if (k === 'l') { openOverlay('log'); return; }
+    if (k === 'p' || k === 'escape') {
+      if (gameState.mode === 'shop' || gameState.mode === 'log') closeOverlay();
+      else togglePause();
+      return;
+    }
+    if (k === 'r') {
+      if (gameState.mode === 'pause' || gameState.mode === 'end' || gameState.mode === 'aim') {
+        restartEvening();
+      }
+      return;
+    }
+    if (gameState.mode === 'shop' && ['1', '2', '3', '4'].includes(k)) {
+      const idx = Number(k) - 1;
+      buyGear(GEAR_ORDER[idx]);
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (e.key === ' ' || e.code === 'Space') {
+      spaceDown = false;
+      if (!isShotMode && gameState.mode === 'charging') {
+        releaseCharge();
+      }
+    }
+  });
+
+  // ------------------------------------------------------------------ Deterministic Screenshot Hooks
+  function setupShot(shot) {
+    isShotMode = true;
+    const s = freshGameState();
+    gameState = s;
+
+    // Helper to seed realistic log entries
+    const seedLog = (ids) => {
+      ids.forEach((id, i) => {
+        const sp = SPECIES.find((x) => x.id === id);
+        const w = Number((sp.minWt + (sp.maxWt - sp.minWt) * (0.45 + (i % 3) * 0.2)).toFixed(1));
+        const len = Math.round(sp.minLen + (sp.maxLen - sp.minLen) * 0.65);
+        const cnt = 1 + (i % 3);
+        s.log[id] = { count: cnt, bestWeight: w, bestLength: len, totalCoins: sp.baseVal * cnt };
+      });
+    };
+
+    if (shot === 'title') {
+      s.mode = 'title';
+      s.coins = 214;
+      s.coinsEarned = 334;
+      s.castsLeft = 11;
+      s.castsUsed = 7;
+      s.caughtCount = 6;
+      s.gear = { rod: 2, line: 2, lure: 1, lantern: 1 };
+      seedLog(['minnow', 'carp', 'bass', 'trout', 'pike']);
+    } else if (shot === 'reel') {
+      s.mode = 'reeling';
+      s.coins = 168;
+      s.coinsEarned = 288;
+      s.castsLeft = 9;
+      s.castsUsed = 9;
+      s.caughtCount = 5;
+      s.hookedCount = 7;
+      s.gear = { rod: 2, line: 2, lure: 2, lantern: 1 };
+      const fishSp = SPECIES.find((x) => x.id === 'sturgeon');
+      s.activeFish = { species: fishSp, len: 132, weight: 16.4, value: 168, ratio: 0.72 };
+      s.bobber.targetX = 995;
+      s.fight = {
+        dist: 36,
+        maxDist: 78,
+        stamina: 44,
+        maxStamina: 95,
+        tension: 0.65, // ~65% in gold zone
+        snapTimer: 0,
+        surgeTimer: 0,
+        telegraphTimer: 0,
+        surgeActiveTimer: 1.1, // "It surges!" visible
+      };
+      s.rodBend = 0.84;
+      spawnSplash(624, WATER_Y, 18, 1.25);
+    } else if (shot === 'catch') {
+      s.mode = 'catch';
+      s.coins = 296;
+      s.coinsEarned = 421;
+      s.castsLeft = 8;
+      s.castsUsed = 10;
+      s.caughtCount = 6;
+      s.hookedCount = 7;
+      s.gear = { rod: 2, line: 2, lure: 2, lantern: 1 };
+      const koi = SPECIES.find((x) => x.id === 'koi');
+      s.lastCatch = { species: koi, len: 64, weight: 4.9, value: 132, ratio: 0.62, isNew: true };
+      spawnCoinBurst(W * 0.5, 290, 18);
+      spawnSparkles(W * 0.5, 280, 22, true);
+    } else if (shot === 'log') {
+      s.mode = 'log';
+      s.coins = 312;
+      s.coinsEarned = 582;
+      s.castsLeft = 5;
+      s.castsUsed = 13;
+      s.caughtCount = 11;
+      s.gear = { rod: 3, line: 2, lure: 2, lantern: 2 };
+      seedLog(['minnow', 'carp', 'bass', 'trout', 'pike', 'koi', 'sturgeon']);
+    } else if (shot === 'shop') {
+      s.mode = 'shop';
+      s.coins = 195;
+      s.coinsEarned = 395;
+      s.castsLeft = 9;
+      s.castsUsed = 9;
+      s.caughtCount = 7;
+      s.gear = { rod: 2, line: 2, lure: 1, lantern: 2 };
+      seedLog(['minnow', 'carp', 'bass', 'trout', 'pike']);
+    } else if (shot === 'end') {
+      s.mode = 'end';
+      s.coins = 242;
+      s.coinsEarned = 948;
+      s.castsLeft = 0;
+      s.castsUsed = TOTAL_CASTS;
+      s.hookedCount = 16;
+      s.caughtCount = 14;
+      s.escapedCount = 2;
+      s.gear = { rod: 3, line: 3, lure: 3, lantern: 2 };
+      seedLog(['minnow', 'carp', 'bass', 'trout', 'pike', 'koi', 'sturgeon', 'catfish', 'leviathan']);
+      const lev = SPECIES.find((x) => x.id === 'leviathan');
+      s.bestCatch = { species: lev, len: 286, weight: 62.4, value: 492, ratio: 0.72 };
+    }
+  }
+
+  if (shotParam && ['title', 'reel', 'catch', 'log', 'shop', 'end'].includes(shotParam)) {
+    setupShot(shotParam);
+  }
+
+  // ------------------------------------------------------------------ Frame Loop
+  let lastTs = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  render();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
